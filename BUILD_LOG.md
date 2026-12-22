@@ -1,0 +1,86 @@
+# Build Log
+
+This log records work actually performed in the implementation session on **2026-12-22** (local environment date). No entries are backdated. No hours are recorded because hours were not tracked; the candidate should add real time spent and personal review notes where indicated.
+
+> **Scope note:** This repository was built in one autonomous implementation pass with AI assistance. The design files `AGENTS.md`, `HLD.md`, `LLD.md`, and `ONE_SHOT_PROMPT.md` were present at the start; the assignment PDF itself was not in the repository. Live integration smoke tests and the Vercel deployment were performed on 2026-12-22 after credentials were supplied. At the user's later request, grouped commits were created on 2026-12-23; no history was fabricated or backdated. CI and Lighthouse were not run.
+
+## 2026-12-22
+
+### 1. Inspected the workspace and requirements
+
+- Read `AGENTS.md`, `HLD.md`, `LLD.md`, and `ONE_SHOT_PROMPT.md`; confirmed the required stack, MVP features, security controls, test minimums, deliverable list, and honesty constraints.
+- Confirmed the working tree was a fresh Git repository with no commits; checked Node `v22.23.4`, npm `10.9.9`.
+- Initialised local Git identity as `Manish` / `manishkumar9540898@gmail.com` and added `.gitignore` entries for local-only agent/design files (`AGENTS.md`, `opencode.json`, `HLD.md`, `LLD.md`, `*PROMPT*.md`) plus build/test/env artifacts. Did not stage or commit.
+
+### 2. Researched current official pricing, models, and stable package versions
+
+- Checked official pricing/model pages on 2026-12-22 for OpenAI, Anthropic, Google Gemini, Mistral, DeepSeek, and Together AI; consulted the Artificial Analysis public leaderboard/model pages as a tier cross-check.
+- Built the versioned catalogue `2026-12-22.1` with 19 models across the six providers (flagship, mid, small where available), official URLs, checked date, cache/batch availability, pricing notes, and tier evidence.
+- Chose conservative modelling where providers do not publish a needed price: no assumed batch-cached rate for Anthropic/Mistral, no caching for Gemini 3.5 Flash-Lite due to hourly storage fee, no caching for Mistral Small 4 (no cached price), DeepSeek peak rates only, Together standard rates only, OpenAI short-context rates only.
+- Checked current stable npm versions and pinned compatible dependencies in `package.json` (Next 16.5.3, React 19.3.1, TypeScript 6.0.3, Tailwind 4.3.5, Zod 4.6.7, Supabase JS 2.121.0, Resend 6.50.1, Recharts 3.11.3, Vitest 5.1.2, Playwright 1.66.1; the AI SDK was later replaced by exact `@google/genai` 3.12.0 as recorded below); installed with `npm install --no-audit --no-fund`.
+
+### 3. Implemented the deterministic domain layer
+
+- Added exact integer money helpers (micro-dollars canonical, pico-dollars internal, one rounding per scenario) in `domain/money.ts`.
+- Added workload schemas/limits/defaults/sample lines, pricing types, task-tier matrix with documented coding/agentic promotions, and the 19-model catalogue.
+- Built the pure cost engine in `domain/engine/calculate.ts`: baseline, eligible downgrade, provider-specific caching, batch on eligible share only, explicit weighted routing, 20% committed-capacity assumption, per-line explanations/alternatives/sources, and high/medium/low savings states.
+- Added allowlisted public report builder/validator and public-to-display adapter.
+
+### 4. Implemented the server and API layer
+
+- Added server config parser, Supabase admin client, structured-output adapter with strict JSON schema/timeout/abort/safe errors, alias normalization, and Zod validation (the provider adapter was later migrated to Google Gemini via `@google/genai`).
+- Added shared per-IP rate limiter with salted hashed keys and trusted-proxy IP resolution; added worst-case daily LLM budget reservation math and Supabase RPC wrapper.
+- Added repositories for public reports and private leads, Resend transactional email builder/sender (never throws), and safe HTTP/logging helpers.
+- Added routes: `/api/intake`, `/api/reports`, `/api/reports/[reportId]`, `/api/leads`.
+- Wrote the initial Supabase migration: `reports`, `leads`, `llm_budget_daily`, `llm_budget_reservations`, `rate_limit_windows`, indexes, RLS/grants, and atomic `consume_rate_limit`, `reserve_llm_budget`, `settle_llm_budget` functions. Later tightened `settle_llm_budget` so booked actual spend for a call is capped at the worst-case reservation that was admitted under the cap.
+
+### 5. Implemented the UI and public sharing
+
+- Built the landing page (live sample calculation, lever explanations, provider catalogue with official links and checked dates, privacy, FAQ), privacy page, custom 404/error pages, security headers, and responsive chrome.
+- Built `/analyze`: plain-English intake panel, multi-row workload builder with duplicate/remove/reset, localStorage draft persistence (workload fields only), validation summary, stale-result invalidation after edits, results gating, save/share actions, and lead capture form.
+- Built shared `ResultsDashboard`: current/optimized/savings totals, high/medium/low state callouts, Meterline CTA above $1,000/month, Recharts lever chart, lever table with assumption label, per-line cards with model path/reasons/top-three alternatives/sources/assumptions, and official source list.
+- Built privacy-safe public report page with dynamic metadata, `next/og` OG image and Twitter card from allowlisted totals only, safe not-found/unavailable states, and `noindex`.
+- Created `.env.example` with placeholders and setup notes; created `.github/workflows/ci.yml` for pushes to `main` and PRs (Node 22; lint, type-check, unit/integration tests, production build, Playwright E2E with no secrets).
+
+### 6. Testing and fixes (actual runs)
+
+- Wrote engine fixture + 12 cost-engine tests, 14 intake validation/model-call tests, 4 public-report privacy tests, 5 budget + 4 rate-limit tests, 3 metadata privacy tests, 6 intake/report fail-closed API tests, 4 lead/report route tests, and 12 Playwright tests (manual flow, landing, privacy, 404, intake fallback, axe accessibility).
+- Fixed typecheck errors found during implementation: `LeadCaptureForm` unreachable narrowing branch, missing `pricingSources` on display `LineScenario` (added to engine/type/public adapter), and test helper signature for telescoping assertion.
+- Added ESLint flat config and Prettier config; fixed lint issues (unused imports/variables, unescaped apostrophe, unused disable directive).
+- First production build failed because `twitter-image.tsx` re-exported `runtime` from `opengraph-image`; replaced with a wrapper that exports its own route constants and calls the shared renderer. Subsequent production builds succeeded.
+- Added axe accessibility smoke tests; initial run found serious color-contrast issues on light backgrounds and a header link accessible-name mismatch. Darkened muted text tokens on light surfaces and removed the mismatched `aria-label`; reran axe tests: all 3 passed.
+- Verified the full local suite on 2026-12-22:
+  - `npm run lint` — passed (0 errors, 0 warnings)
+  - `npm run typecheck` — passed
+  - `npm test` — initially 7 files, 52 tests passed; after the Gemini migration and adapter tests, 8 files, **57 tests** passed
+  - `npm run build` with no Gemini/Supabase env — passed; routes `/`, `/analyze`, `/privacy`, API routes, `/report/[reportId]`, OG/Twitter image routes built
+  - `npm run test:e2e` — 2 files, 12 tests passed against production server with no secrets
+- Captured genuine screenshots from the local production build for the README (`docs/screenshots/`). At that point no deployment, Lighthouse run, live provider call, live Supabase write, live Resend send, or GitHub Actions run had been performed.
+
+### 8. Live integration verification and deployment (2026-12-22, after credentials were supplied)
+
+- Replaced the OpenAI dependency/adapter with the official `@google/genai` 3.12.0 SDK using `GEMINI_API_KEY`/`GEMINI_MODEL`; kept the existing strict Zod schema, catalogue-only alias normalization, bounded output, timeout/abort, rate limit, and atomic daily budget flow.
+- Observed repeated HTTP 503/timeout responses from `gemini-helium` during direct live tests. Switched the default intake model to `gemini-3.5-flash-lite` (eligible free-tier model, `$0.30/$2.50` per 1M tokens) and confirmed a live structured extraction returned Zod-valid output. Added timeout/single-attempt request options and counted returned thinking tokens as output usage for budget reconciliation.
+- Added `tests/unit/gemini-adapter.test.ts` (5 mocked adapter tests), bringing the suite to 8 files / 57 Vitest tests; reran Prettier, ESLint, typecheck, Vitest, production build, and 12 Playwright E2E tests successfully.
+- Applied `supabase/migrations/20261222000001_initial_schema.sql` to the Supabase project. Fixed the `#variable_conflict use_column` ambiguity in `reserve_llm_budget` after an initial RPC error and re-applied the migration. Verified rate-limit and budget reserve/settle RPCs, concurrent reservation serialization at the cap, and anonymous RLS denial on private tables.
+- Verified saved report creation, public report API/page, allowlisted privacy fields, OG/Twitter image routes, and lead persistence locally and on production.
+- Verified Resend transactional email to the Resend account owner (`emailStatus: "sent"`). Sending to arbitrary recipients remains unsupported by the sandbox sender until a domain is verified via DNS.
+- Created/linked the Vercel project `credex-llm-cost-optimizer` (team `get-manishs-projects`, Next.js, Node 24.x), added production environment variables, set `NEXT_PUBLIC_APP_URL` to the production origin, and deployed successfully: `https://credex-llm-cost-optimizer-drab.vercel.app`.
+- Smoke-tested production `/`, `/analyze`, `/privacy`, report API/page, OG/Twitter images, Gemini intake, and lead capture/email; production intake returned HTTP 200 with structured output and settled budget usage. Removed the synthetic smoke-test reports, leads, budget rows, and rate-limit windows from Supabase afterwards.
+- Lighthouse was not run; GitHub Actions CI had not run at this point.
+
+### 7. Deliverable documents
+
+- Created `README.md`, `ARCHITECTURE.md`, `BUILD_LOG.md`, `RETRO.md`, `TESTS.md`, `PRICING_SOURCES.md`, `MODEL_TIERS.md`, `PROMPTS.md`, `GTM.md`, `UNIT_ECONOMICS.md`, `CUSTOMER_CONVERSATIONS.md`, `LANDING_COPY.md`, and `METRICS.md` on 2026-12-22.
+- Customer conversations, candidate reflection/hours, demo video, deployment URL, Lighthouse measurements, and live integration verification are explicitly left as placeholders/TODOs. Nothing in those categories was fabricated.
+
+## Candidate review section — TODO (fill in yourself)
+
+> These entries must reflect your own work and time. Do not copy AI-generated claims as personal experience.
+
+- [ ] Actual total hours worked (and breakdown by day/phase): `TODO`
+- [ ] Which parts you implemented or changed yourself after this session: `TODO`
+- [ ] Commands you personally ran and their results (including any deployment/Lighthouse/Live integration runs): `TODO`
+- [ ] Issues you personally encountered and fixed: `TODO`
+- [ ] Commit dates/history you created (must reflect five distinct real working days if required; do not backdate): `TODO`
+- [ ] Screenshots/demo video you recorded on the deployed app (if replacing the local-build screenshots/placeholder): `TODO`
