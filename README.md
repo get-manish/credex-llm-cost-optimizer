@@ -4,7 +4,7 @@ A free, no-login web application that helps engineering teams estimate their cur
 
 Built for the Meterline Web Development Intern assignment.
 
-> **Status — implemented, live-verified, and deployed.** Lint, type-check, 57 Vitest tests (8 files), the production build, and 12 Playwright tests (including axe accessibility checks) passed locally on 2026-12-22; final checks were rerun on 2026-12-23. Live Supabase migration/RLS/RPC smoke tests, Google Gemini structured intake, saved public reports and OG/Twitter images, Resend transactional email to the Resend account owner, and the Vercel production deployment at `https://credex-llm-cost-optimizer-drab.vercel.app` were verified. GitHub Actions CI status and Lighthouse scores have **not** been recorded; arbitrary-recipient email requires a verified Resend sending domain. See [Deployment](#deployment) and [Remaining user actions](#remaining-user-actions).
+> **Status — implemented, live-verified, and deployed.** Lint, type-check, 57 Vitest tests (8 files), the production build, and 12 Playwright tests (including axe accessibility checks) passed locally on 2026-12-22; final checks were rerun on 2026-12-23. Live Supabase migration/RLS/RPC smoke tests, Google Gemini structured intake, saved public reports and OG/Twitter images, Resend transactional email to the Resend account owner, and the Vercel production deployment at `https://credex-llm-cost-optimizer-drab.vercel.app` were verified. GitHub Actions CI passed on 2026-12-23 (run `51263546028` for commit `90eccf8`: lint, type-check, 57 tests, production build, and 12 Playwright E2E tests); Lighthouse scores have **not** been recorded, and arbitrary-recipient email requires a verified Resend sending domain. See [Deployment](#deployment) and [Remaining user actions](#remaining-user-actions).
 
 ## Contents
 
@@ -157,7 +157,7 @@ git remote add origin git@github.com:<your-account>/<repo>.git
 git push -u origin main
 ```
 
-4. GitHub Actions runs `.github/workflows/ci.yml` on pushes to `main` and all pull requests: `npm ci`, lint, type-check, unit/integration tests, production build, then Playwright E2E against the production server with no secrets. Check the Actions run after pushing; CI status is not claimed in this document until observed.
+4. GitHub Actions runs `.github/workflows/ci.yml` on pushes to `main` and all pull requests: `npm ci`, lint, type-check, unit/integration tests, production build, then Playwright E2E against the production server with no secrets. The pushed `main` branch triggered CI run `51263546028`, which completed successfully (lint, type-check, tests, production build, and E2E). Check the latest Actions run after any later push.
 
 ### 2. Supabase
 
@@ -282,7 +282,7 @@ docs/screenshots/        Genuine local-build screenshots
 
 These items require accounts, credentials, or the candidate's own input and were intentionally **not** fabricated:
 
-1. **Verify CI and email domain setup:** check the first GitHub Actions run after pushing the repository, and verify a custom Resend sending domain if email must reach arbitrary recipients (the sandbox sender delivered only to the account owner). Core Supabase/Gemini/Resend/deployment smoke tests were completed on 2026-12-22.
+1. **Verify email domain setup:** verify a custom Resend sending domain if email must reach arbitrary recipients (the sandbox sender delivered only to the account owner). GitHub Actions CI for the pushed repository passed on 2026-12-23 (run `51263546028`), and core Supabase/Gemini/Resend/deployment smoke tests were completed on 2026-12-22.
 2. **Run and record Lighthouse** mobile metrics on the deployed URL (targets: Performance ≥ 85, Accessibility ≥ 90, Best Practices ≥ 90).
 3. **Record a demo video** (or provide a link) and replace the placeholder in [Demo video](#demo-video).
 4. **Conduct three real 10–15 minute customer conversations** and complete [`CUSTOMER_CONVERSATIONS.md`](CUSTOMER_CONVERSATIONS.md) with real notes/quotes/permissions.

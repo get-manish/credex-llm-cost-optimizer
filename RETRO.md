@@ -33,7 +33,7 @@
 
 ## 4. Known limitations and risks (honest)
 
-- **CI, Lighthouse, and arbitrary-recipient email remain unverified.** Supabase RPCs/RLS, Gemini structured output, Resend delivery to the account owner, public report/OG/Twitter routes, and Vercel production were verified live on 2026-12-22. GitHub Actions CI and Lighthouse were not recorded; Resend sandbox delivery works only to the account owner until a sending domain is verified via DNS.
+- **Lighthouse and arbitrary-recipient email remain unverified.** Supabase RPCs/RLS, Gemini structured output, Resend delivery to the account owner, public report/OG/Twitter routes, and Vercel production were verified live on 2026-12-22. GitHub Actions CI passed on 2026-12-23 (run `51263546028` for commit `90eccf8`); Lighthouse was not recorded, and Resend sandbox delivery works only to the account owner until a sending domain is verified via DNS.
 - **Model choice was adjusted after live failures.** Gemini Helium returned HTTP 503/timeouts during direct live tests, so the default intake model was switched to `gemini-3.5-flash-lite`, which passed a live structured-extraction test. The app remains usable in manual mode if Gemini is unavailable.
 - **Pricing is point-in-time.** Future model/price changes, Mistral 5 Nano preview status, Together GLM-5.3 deprecation, and Gemini's 2027-01-12 pricing changes mean the catalogue needs periodic re-checks. The checked date and warnings reduce (not eliminate) stale-price risk.
 - **Tier placement is judgment.** Base tiers and the three coding/agentic promotions are analyst groupings, not benchmark results. Users may disagree; the docs and evidence links make that inspectable.

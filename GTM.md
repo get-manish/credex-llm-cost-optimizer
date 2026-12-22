@@ -70,7 +70,7 @@ Meterline LLM Cost Optimizer is a free, no-login web tool that turns a rough des
 - [x] Live local-build screenshots (`docs/screenshots/`)
 - [x] Landing page copy and variants (`LANDING_COPY.md`)
 - [x] Deployed URL and verified production smoke-tests (`https://credex-llm-cost-optimizer-drab.vercel.app`; smoke-tested 2026-12-22)
-- [ ] GitHub Actions CI run verified on GitHub (after push)
+- [x] GitHub Actions CI run verified on GitHub (run `51263546028`, 2026-12-23)
 - [ ] Verified Resend custom domain for arbitrary-recipient email delivery
 - [ ] Demo video (placeholder in README)
 - [ ] Three real customer conversation notes (`CUSTOMER_CONVERSATIONS.md`)

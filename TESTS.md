@@ -1,6 +1,6 @@
 # Tests
 
-All local test runs below were executed on **2026-12-22** with Node `v22.23.4` and npm `10.9.9` with no service credentials; final verification was rerun on **2026-12-23**. Live integration smoke tests were run separately against the configured Supabase, Google Gemini, Resend, and Vercel deployment (see below). GitHub Actions CI has not been observed yet.
+All local test runs below were executed on **2026-12-22** with Node `v22.23.4` and npm `10.9.9` with no service credentials; final verification was rerun on **2026-12-23**. Live integration smoke tests were run separately against the configured Supabase, Google Gemini, Resend, and Vercel deployment (see below). GitHub Actions CI passed on **2026-12-23** (run `51263546028` for commit `90eccf8`).
 
 ## Commands
 
@@ -27,7 +27,7 @@ The Playwright config starts `npm run start -- -p 3100` against the production b
 | `npm run test:e2e`                              | Passed — 2 spec files, **12 tests** (Chromium)                                                         |
 | `npm run format:check`                          | Passed after formatting (see note below)                                                               |
 | Lighthouse                                      | **Not run** (deployment exists; targets are Performance ≥ 85, Accessibility ≥ 90, Best Practices ≥ 90) |
-| Live Supabase / Gemini / Resend / Vercel        | **Verified live** on 2026-12-22 — details below; GitHub Actions CI not yet observed                    |
+| Live Supabase / Gemini / Resend / Vercel        | **Verified live** on 2026-12-22; GitHub Actions CI passed on 2026-12-23 (see below)                    |
 
 > Formatting note: Prettier is run on the repository as part of final verification. Re-run `npm run format:check` and the checks above after any manual edits.
 
@@ -196,7 +196,7 @@ Additional requirements beyond LLD:
 - **Live LLM integration test (completed 2026-12-22).** A real Gemini structured-output intake request passed through the local production server and the deployed production endpoint, returned Zod-validated fields, and settled its budget reservation in Supabase. `gemini-3.5-flash-lite` was selected after `gemini-helium` returned 503/timeouts. Latency was observed but not benchmarked.
 - **Live email test (completed 2026-12-22).** Resend sandbox delivery succeeded to the Resend account owner address (`emailStatus: "sent"`); arbitrary-recipient delivery requires a verified sending domain and DNS records.
 - **Live deployment smoke tests (completed 2026-12-22).** Production `/`, `/analyze`, `/privacy`, saved report API/page, OG/Twitter images, intake, and lead routes returned expected content/statuses. Synthetic smoke-test rows were removed from Supabase after verification.
-- **No CI run yet.** GitHub Actions workflow exists and runs lint, type-check, tests, build, and E2E without secrets; its first run must be checked after the repository is pushed.
+- **GitHub Actions CI (completed 2026-12-23).** The push of `main` triggered `.github/workflows/ci.yml`; run `51263546028` for commit `90eccf8` completed with conclusion `success`. Every step passed: install, lint, type-check, unit/integration tests, production build, Playwright Chromium install, and E2E tests against the production server with no secrets.
 - **No visual regression snapshots.** Screenshots are captured manually via Playwright for the README; responsive layout was checked at 1440 px and 390 px viewports.
 - **No bundle analysis.** Client/server separation is by module placement and Next.js server/client boundaries; no secret-prefixed env vars are used in client code.
 - **Accessibility scope.** Axe covers landing, analyzer initial state, and privacy page; results state, dialogs, focus management, and screen-reader flows merit manual testing.
