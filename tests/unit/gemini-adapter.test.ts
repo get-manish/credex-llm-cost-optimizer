@@ -2,12 +2,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   generateContent: vi.fn(),
+  generateContentStream: vi.fn(),
   ctor: vi.fn(),
 }));
 
 vi.mock("@google/genai", () => {
   class GoogleGenAI {
-    models = { generateContent: mocks.generateContent };
+    models = {
+      generateContent: mocks.generateContent,
+      generateContentStream: mocks.generateContentStream,
+    };
     constructor(options: unknown) {
       mocks.ctor(options);
     }
@@ -21,6 +25,7 @@ import {
   IntakeServiceError,
   callGeminiModel,
   extractWorkloadFromDescription,
+  extractWorkloadWithFallback,
 } from "@/server/ai/intake";
 import { testConfig } from "./test-config";
 
@@ -60,6 +65,7 @@ const fixedId = () => "line-gemini-1";
 describe("Google Gemini adapter (@google/genai)", () => {
   beforeEach(() => {
     mocks.generateContent.mockReset();
+    mocks.generateContentStream.mockReset();
     mocks.ctor.mockReset();
   });
 
@@ -177,6 +183,46 @@ describe("Google Gemini adapter (@google/genai)", () => {
         callModel: undefined,
       }),
     ).rejects.toBeInstanceOf(IntakeSchemaError);
+  });
+
+  it("preserves allowlisted rate-limit retry timing when structured Gemini fails and falls back", async () => {
+    mocks.generateContent.mockRejectedValue(
+      Object.assign(new Error("429 quota with secret upstream detail"), {
+        status: 429,
+        retryAfterSeconds: 2,
+      }),
+    );
+    const sleeps: number[] = [];
+    const config = testConfig({
+      GEMINI_API_KEY: "test-gemini-key",
+      AI_PRIMARY_PROVIDER: "gemini",
+      AI_SECONDARY_PROVIDER: "gemini",
+      AI_FALLBACK_PROVIDER: "extractive",
+      AI_ENABLE_AUTO_FALLBACK: "true",
+      AI_MAX_RETRIES: 1,
+      AI_RETRY_BASE_DELAY_MS: 50,
+      LLM_REQUEST_TIMEOUT_MS: 2_000,
+    });
+    const outcome = await extractWorkloadWithFallback(
+      "Support RAG on GPT-6.3 Astra with 300k requests per month, 1800 input and 450 output tokens each.",
+      {
+        config,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+        },
+        idFactory: fixedId,
+      },
+    );
+
+    expect(mocks.generateContent).toHaveBeenCalledTimes(2);
+    expect(sleeps).toEqual([2_000]);
+    expect(outcome.provider).toBe("extractive");
+    expect(outcome.fallbackUsed).toBe(true);
+    expect(outcome.attempts.map((attempt) => [attempt.provider, attempt.code])).toEqual([
+      ["gemini", "rate_limited"],
+      ["gemini", "rate_limited"],
+      ["extractive", undefined],
+    ]);
   });
 
   it("maps Gemini API failures to a safe ai_unavailable error without leaking details", async () => {
