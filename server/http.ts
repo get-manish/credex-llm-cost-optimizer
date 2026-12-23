@@ -13,6 +13,7 @@ export type ApiErrorCode =
   | "ai_timeout"
   | "ai_invalid_output"
   | "ai_not_configured"
+  | "ai_insufficient_context"
   | "persistence_unavailable"
   | "service_unavailable"
   | "internal_error";
@@ -28,9 +29,10 @@ export function jsonOk<T>(
   requestId: string,
   status = 200,
   extraHeaders: Record<string, string> = {},
+  extraBody: Record<string, unknown> = {},
 ): NextResponse {
   return NextResponse.json(
-    { ok: true, data, requestId },
+    { ok: true, ...extraBody, data, requestId },
     {
       status,
       headers: {

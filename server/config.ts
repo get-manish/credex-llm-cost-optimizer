@@ -4,6 +4,18 @@ const envSchema = z.object({
   NEXT_PUBLIC_APP_URL: z.string().url().optional(),
   GEMINI_API_KEY: z.string().min(1).optional(),
   GEMINI_MODEL: z.string().min(1).optional(),
+  // Provider routing: this project's pre-existing AI provider is Gemini, so
+  // "existing" is accepted as an alias for "gemini"; resolved duplicates are
+  // skipped when building the failover chain.
+  AI_PRIMARY_PROVIDER: z.enum(["existing", "gemini", "extractive", "none"]).default("existing"),
+  AI_SECONDARY_PROVIDER: z.enum(["existing", "gemini", "extractive", "none"]).default("gemini"),
+  AI_FALLBACK_PROVIDER: z.enum(["existing", "gemini", "extractive", "none"]).default("extractive"),
+  AI_ENABLE_AUTO_FALLBACK: z.enum(["true", "false"]).default("true"),
+  AI_MAX_RETRIES: z.coerce.number().int().min(0).max(3).default(1),
+  AI_RETRY_BASE_DELAY_MS: z.coerce.number().int().min(0).max(5_000).default(250),
+  AI_MAX_MESSAGE_CHARS: z.coerce.number().int().min(20).max(20_000).default(4_000),
+  AI_MAX_HISTORY_MESSAGES: z.coerce.number().int().min(0).max(100).default(20),
+  AI_MAX_HISTORY_CHARS: z.coerce.number().int().min(0).max(100_000).default(16_000),
   SUPABASE_URL: z.string().url().optional(),
   SUPABASE_ANON_KEY: z.string().min(1).optional(),
   SUPABASE_SERVICE_ROLE_KEY: z.string().min(1).optional(),

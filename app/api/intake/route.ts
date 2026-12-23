@@ -4,12 +4,13 @@ import {
   type IntakeErrorCode,
 } from "@/domain/intake/schema";
 import { getConfig } from "@/server/config";
-import { IntakeServiceError, extractWorkloadFromDescription } from "@/server/ai/intake";
+import { extractWorkloadWithFallback } from "@/server/ai/intake";
+import { resolveProviderChain } from "@/server/ai/provider-manager";
+import { AIProviderError } from "@/server/ai/types";
 import { getRequestId, jsonError, jsonOk, logServerEvent, readJsonBody } from "@/server/http";
 import { rateLimitKey } from "@/server/security/client-ip";
 import { getRateLimiter } from "@/server/security/rate-limit";
 import {
-  BudgetUnavailableError,
   computeLlmCostMicros,
   computeReservationMicros,
   getDailyBudgetCapMicros,
@@ -130,8 +131,13 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  // 3. Check LLM configuration before reserving budget.
-  if (!config.GEMINI_API_KEY) {
+  // 3. Resolve the provider chain. Gemini is optional; the deterministic
+  // extractive fallback lets intake work without a paid LLM key while still
+  // failing with an explicit insufficient-context message when facts are absent.
+  const chain = resolveProviderChain(config);
+  const geminiConfigured = chain.includes("gemini") && Boolean(config.GEMINI_API_KEY);
+  const extractiveAvailable = chain.includes("extractive");
+  if (!geminiConfigured && !extractiveAvailable) {
     return intakeErrorResponse(
       "ai_not_configured",
       "Plain-English intake is not configured on this deployment. Use the manual workload form instead.",
@@ -140,23 +146,14 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  // 4. Atomically reserve worst-case LLM spend. Fail closed when unavailable.
-  const budget = getDailyBudgetService();
-  if (!budget) {
-    return intakeErrorResponse(
-      "budget_unavailable",
-      "The daily LLM budget cannot be verified right now, so no AI request was made. Use the manual form instead.",
-      503,
-      requestId,
-    );
-  }
-  const estimateMicros = computeReservationMicros(config);
-  const capMicros = getDailyBudgetCapMicros(config);
-  let reservation;
-  try {
-    reservation = await budget.reserve(estimateMicros, capMicros);
-  } catch (error) {
-    if (error instanceof BudgetUnavailableError || error instanceof Error) {
+  // 4. When Gemini can be called, atomically reserve worst-case LLM spend.
+  // Fail closed when budget accounting is unavailable; the extractive fallback
+  // makes no paid API call, so it needs no budget reservation.
+  let budget: DailyBudgetService | null = null;
+  let reservationId: string | null = null;
+  if (geminiConfigured) {
+    budget = getDailyBudgetService();
+    if (!budget) {
       return intakeErrorResponse(
         "budget_unavailable",
         "The daily LLM budget cannot be verified right now, so no AI request was made. Use the manual form instead.",
@@ -164,36 +161,48 @@ export async function POST(request: Request): Promise<Response> {
         requestId,
       );
     }
-    return intakeErrorResponse(
-      "budget_unavailable",
-      "The daily LLM budget cannot be verified right now, so no AI request was made. Use the manual form instead.",
-      503,
-      requestId,
-    );
+    const estimateMicros = computeReservationMicros(config);
+    const capMicros = getDailyBudgetCapMicros(config);
+    let reservation;
+    try {
+      reservation = await budget.reserve(estimateMicros, capMicros);
+    } catch {
+      return intakeErrorResponse(
+        "budget_unavailable",
+        "The daily LLM budget cannot be verified right now, so no AI request was made. Use the manual form instead.",
+        503,
+        requestId,
+      );
+    }
+    if (!reservation.allowed || !reservation.reservationId) {
+      logServerEvent("intake.budget_exhausted", {
+        requestId,
+        estimateMicros: estimateMicros.toString(),
+        capMicros: capMicros.toString(),
+      });
+      return intakeErrorResponse(
+        "budget_exhausted",
+        "The daily LLM budget is exhausted right now. Manual entry and deterministic calculations are still available.",
+        429,
+        requestId,
+      );
+    }
+    reservationId = reservation.reservationId;
   }
-  if (!reservation.allowed || !reservation.reservationId) {
-    logServerEvent("intake.budget_exhausted", {
-      requestId,
-      estimateMicros: estimateMicros.toString(),
-      capMicros: capMicros.toString(),
-    });
-    return intakeErrorResponse(
-      "budget_exhausted",
-      "The daily AI intake budget has been reached. Manual entry and deterministic calculations are still available.",
-      429,
-      requestId,
-    );
-  }
-  const reservationId = reservation.reservationId;
 
-  // 5. Call the LLM with strict schema, timeout, bounded output.
+  const settle = async (actualMicros: bigint): Promise<void> => {
+    if (!budget || !reservationId) return;
+    await settleSafely(budget, reservationId, actualMicros, requestId);
+  };
+
+  // 5. Call the routed AI pipeline (Gemini primary, extractive fallback).
   try {
-    const { result, usage } = await extractWorkloadFromDescription(parsedRequest.data.description, {
+    const extraction = await extractWorkloadWithFallback(parsedRequest.data.description, {
       config,
     });
-    const validated = intakeResultSchema.safeParse(result);
+    const validated = intakeResultSchema.safeParse(extraction.result);
     if (!validated.success) {
-      await settleSafely(budget, reservationId, 0n, requestId);
+      await settle(0n);
       return intakeErrorResponse(
         "ai_invalid_output",
         "The AI response could not be validated. Your description is preserved; use the manual form to continue.",
@@ -202,50 +211,64 @@ export async function POST(request: Request): Promise<Response> {
       );
     }
 
-    const actualMicros = computeLlmCostMicros(usage, config);
-    await settleSafely(budget, reservationId, actualMicros, requestId);
+    const actualMicros =
+      extraction.provider === "gemini" ? computeLlmCostMicros(extraction.usage, config) : 0n;
+    await settle(actualMicros);
     logServerEvent("intake.success", {
       requestId,
       lineCount: validated.data.lines.length,
       durationMs: Date.now() - startedAt,
       actualMicros: actualMicros.toString(),
+      provider: extraction.provider,
+      fallbackUsed: extraction.fallbackUsed,
     });
-    const success = { ok: true as const, data: validated.data, requestId };
-    return jsonOk(success.data, requestId, 200);
+    const providerMeta = {
+      provider: extraction.provider,
+      providerLabel: extraction.providerLabel,
+      fallbackUsed: extraction.fallbackUsed,
+      ...(extraction.model ? { model: extraction.model } : {}),
+    };
+    return jsonOk(validated.data, requestId, 200, {}, { provider: providerMeta });
   } catch (error) {
-    // The model call failed: release the reservation (no billable usage known).
-    await settleSafely(budget, reservationId, 0n, requestId);
+    // The model/fallback call failed: release any reservation (no billable usage).
+    await settle(0n);
+    const code = error instanceof AIProviderError ? error.code : "unavailable";
     logServerEvent("intake.failure", {
       requestId,
       durationMs: Date.now() - startedAt,
-      code: error instanceof IntakeServiceError ? error.code : "ai_unavailable",
+      code,
     });
 
-    if (error instanceof IntakeServiceError) {
-      if (error.code === "ai_timeout") {
-        return intakeErrorResponse(
-          "ai_timeout",
-          "The AI intake timed out. Your description is preserved; use the manual form to continue.",
-          504,
-          requestId,
-        );
-      }
-      if (error.code === "ai_invalid_output") {
-        return intakeErrorResponse(
-          "ai_invalid_output",
-          "The AI response could not be validated. Your description is preserved; use the manual form to continue.",
-          502,
-          requestId,
-        );
-      }
-      if (error.code === "ai_not_configured") {
-        return intakeErrorResponse(
-          "ai_not_configured",
-          "Plain-English intake is not configured on this deployment. Use the manual workload form instead.",
-          503,
-          requestId,
-        );
-      }
+    if (code === "timeout") {
+      return intakeErrorResponse(
+        "ai_timeout",
+        "The AI intake timed out. Your description is preserved; use the manual form to continue.",
+        504,
+        requestId,
+      );
+    }
+    if (code === "invalid_output") {
+      return intakeErrorResponse(
+        "ai_invalid_output",
+        "The AI response could not be validated. Your description is preserved; use the manual form to continue.",
+        502,
+        requestId,
+      );
+    }
+    if (code === "insufficient_context") {
+      const message =
+        error instanceof AIProviderError && error.message
+          ? error.message
+          : "There is not enough explicit workload information to draft fields confidently. Use the manual form to continue.";
+      return intakeErrorResponse("ai_insufficient_context", message, 422, requestId);
+    }
+    if (code === "not_configured") {
+      return intakeErrorResponse(
+        "ai_not_configured",
+        "Plain-English intake is not configured on this deployment. Use the manual workload form instead.",
+        503,
+        requestId,
+      );
     }
     return intakeErrorResponse(
       "ai_unavailable",

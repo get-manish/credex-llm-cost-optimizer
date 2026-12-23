@@ -2,7 +2,11 @@
 
 import { useId, useRef, useState } from "react";
 import { AlertCircle, ArrowRight, LoaderCircle, ShieldCheck, Sparkles } from "lucide-react";
-import { intakeSuccessSchema, type IntakeResult } from "@/domain/intake/schema";
+import {
+  intakeSuccessSchema,
+  type IntakeProviderMeta,
+  type IntakeResult,
+} from "@/domain/intake/schema";
 import { WORKLOAD_LIMITS } from "@/domain/workload/schema";
 
 type IntakeErrorState = {
@@ -28,6 +32,7 @@ export function PlainEnglishIntake({
   const [description, setDescription] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<IntakeErrorState | null>(null);
+  const [providerInfo, setProviderInfo] = useState<IntakeProviderMeta | null>(null);
   const [submittedOnce, setSubmittedOnce] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -41,6 +46,7 @@ export function PlainEnglishIntake({
 
     setLoading(true);
     setError(null);
+    setProviderInfo(null);
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -63,6 +69,7 @@ export function PlainEnglishIntake({
       if (response.ok) {
         const parsed = intakeSuccessSchema.safeParse(payload);
         if (parsed.success) {
+          setProviderInfo(parsed.data.provider ?? null);
           onDraftReceived(parsed.data.data);
           setError(null);
           return;
@@ -131,9 +138,17 @@ export function PlainEnglishIntake({
               </p>
             </div>
           </div>
-          <span className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-600">
-            Budget-capped · rate-limited · not required
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-600">
+              Budget-capped · rate-limited · not required
+            </span>
+            <span
+              className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-600"
+              data-testid="provider-chain-indicator"
+            >
+              Server-routed AI · deterministic fallback
+            </span>
+          </div>
         </div>
       </div>
 
@@ -251,16 +266,32 @@ export function PlainEnglishIntake({
               </div>
             </div>
           ) : (
-            <p className="flex items-start gap-2 text-[11px] leading-5 text-slate-600">
-              <ShieldCheck
-                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700"
-                aria-hidden="true"
-              />
-              Your description is sent to Google Gemini only when you press the button. It is never
-              stored in a report or public link. Intake is limited per network and stops
-              automatically when the daily AI budget is reached; manual entry keeps working
-              regardless.
-            </p>
+            <div className="space-y-2">
+              {providerInfo ? (
+                <p
+                  data-testid="provider-indicator"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-900"
+                >
+                  <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  {providerInfo.provider === "gemini"
+                    ? `Drafted with ${providerInfo.providerLabel}${providerInfo.model ? ` (${providerInfo.model})` : ""}${providerInfo.fallbackUsed ? " · fallback AI" : " · AI-generated"}`
+                    : `${providerInfo.providerLabel} · deterministic extraction only (no LLM generated this draft)`}
+                </p>
+              ) : null}
+              <p className="flex items-start gap-2 text-[11px] leading-5 text-slate-600">
+                <ShieldCheck
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700"
+                  aria-hidden="true"
+                />
+                Your description is sent to the configured AI provider (Google Gemini by default)
+                only when you press the button. If that provider is unavailable, a server-side
+                extractive fallback parses only explicitly stated facts from your text without
+                generating conclusions. The provider used is always shown above. Your description is
+                never stored in a report or public link. Intake is limited per network and stops
+                automatically when the daily AI budget is reached; manual entry keeps working
+                regardless.
+              </p>
+            </div>
           )}
         </div>
       </form>

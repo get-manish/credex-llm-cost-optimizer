@@ -81,6 +81,7 @@ export const intakeErrorCodes = [
   "ai_timeout",
   "ai_invalid_output",
   "ai_not_configured",
+  "ai_insufficient_context",
   "internal_error",
 ] as const;
 
@@ -98,10 +99,20 @@ export const apiErrorSchema = z.object({
 
 export type ApiError = z.infer<typeof apiErrorSchema>;
 
+export const intakeProviderMetaSchema = z.object({
+  provider: z.enum(["gemini", "extractive"]),
+  providerLabel: z.string().min(1).max(80),
+  fallbackUsed: z.boolean(),
+  model: z.string().min(1).max(128).optional(),
+});
+
+export type IntakeProviderMeta = z.infer<typeof intakeProviderMetaSchema>;
+
 export const intakeSuccessSchema = z.object({
   ok: z.literal(true),
   data: intakeResultSchema,
   requestId: z.string().optional(),
+  provider: intakeProviderMetaSchema.optional(),
 });
 
 export type IntakeSuccess = z.infer<typeof intakeSuccessSchema>;

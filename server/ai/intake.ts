@@ -1,4 +1,3 @@
-import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import {
   INTAKE_FIELDS,
   llmIntakeOutputSchema,
@@ -16,6 +15,16 @@ import {
   type WorkloadLine,
 } from "@/domain/workload/schema";
 import { getConfig, type AppConfig } from "@/server/config";
+import { DEFAULT_GEMINI_MODEL, GeminiProvider } from "@/server/ai/gemini-provider";
+import { normalizeModelAlias } from "@/server/ai/model-aliases";
+import { extractIntakeFromDescription } from "@/server/ai/extractive-provider";
+import { computeRetryDelayMs, resolveProviderChain } from "@/server/ai/provider-manager";
+import {
+  AIProviderError,
+  toSafeAIErrorMessage,
+  type AIAttemptSummary,
+  type AIProviderId,
+} from "@/server/ai/types";
 import {
   buildIntakeUserPrompt,
   INTAKE_JSON_SCHEMA,
@@ -23,12 +32,16 @@ import {
 } from "@/server/ai/prompts";
 
 export type IntakeErrorCode =
-  "ai_not_configured" | "ai_unavailable" | "ai_timeout" | "ai_invalid_output";
+  | "ai_not_configured"
+  | "ai_unavailable"
+  | "ai_timeout"
+  | "ai_invalid_output"
+  | "ai_insufficient_context";
 
 export class IntakeServiceError extends Error {
   readonly code: IntakeErrorCode;
-  constructor(code: IntakeErrorCode, message: string) {
-    super(message);
+  constructor(code: IntakeErrorCode, message: string, options?: { cause?: unknown }) {
+    super(message, options);
     this.name = "IntakeServiceError";
     this.code = code;
   }
@@ -71,84 +84,6 @@ export type ExtractIntakeDeps = {
   callModel?: IntakeModelCaller;
   idFactory?: () => string;
 };
-
-// ---------------------------------------------------------------------------
-// Model alias normalization (only against the supported catalogue)
-// ---------------------------------------------------------------------------
-
-const normaliseAliasKey = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]+/g, "");
-
-const ALIAS_TO_ID = new Map<string, string>();
-
-function registerAlias(alias: string, id: string): void {
-  const key = normaliseAliasKey(alias);
-  if (key && !ALIAS_TO_ID.has(key)) ALIAS_TO_ID.set(key, id);
-}
-
-for (const model of PRICING_CATALOGUE.models) {
-  registerAlias(model.id, model.id);
-  registerAlias(model.apiModelId, model.id);
-  registerAlias(model.displayName, model.id);
-  registerAlias(model.displayName.replace(/\s*\([^)]*\)\s*/g, ""), model.id);
-}
-
-// Common human-readable aliases. These only point at existing catalogue ids.
-const COMMON_ALIASES: Array<[string, string]> = [
-  ["gpt 6.3 astra", "openai:gpt-6.3-astra"],
-  ["gpt-6.3-astra", "openai:gpt-6.3-astra"],
-  ["astra", "openai:gpt-6.3-astra"],
-  ["gpt 6.2 sol", "openai:gpt-6.2-sol"],
-  ["sol", "openai:gpt-6.2-sol"],
-  ["gpt 6 luna", "openai:gpt-6-luna"],
-  ["gpt-6-luna", "openai:gpt-6-luna"],
-  ["luna", "openai:gpt-6-luna"],
-  ["claude opus 5.6", "anthropic:claude-opus-5.6"],
-  ["opus 5.6", "anthropic:claude-opus-5.6"],
-  ["opus", "anthropic:claude-opus-5.6"],
-  ["claude sonnet 5.6", "anthropic:claude-sonnet-5.6"],
-  ["sonnet 5.6", "anthropic:claude-sonnet-5.6"],
-  ["sonnet", "anthropic:claude-sonnet-5.6"],
-  ["claude haiku 5.5", "anthropic:claude-haiku-5.5"],
-  ["haiku 5.5", "anthropic:claude-haiku-5.5"],
-  ["haiku", "anthropic:claude-haiku-5.5"],
-  ["gemini 4 carbon", "google:gemini-4-carbon"],
-  ["gemini carbon", "google:gemini-4-carbon"],
-  ["gemini 4 neon", "google:gemini-4-neon"],
-  ["gemini neon", "google:gemini-4-neon"],
-  ["gemini 4 helium", "google:gemini-helium"],
-  ["gemini-4-helium", "google:gemini-helium"],
-  ["gemini helium", "google:gemini-helium"],
-  ["helium", "google:gemini-helium"],
-  ["gemini 3.5 flash lite", "google:gemini-3.5-flash-lite"],
-  ["gemini flash lite", "google:gemini-3.5-flash-lite"],
-  ["flash-lite", "google:gemini-3.5-flash-lite"],
-  ["mistral large 4", "mistral:mistral-large-4-0"],
-  ["mistral large", "mistral:mistral-large-4-0"],
-  ["mistral small 4", "mistral:mistral-small-4-0-26-03"],
-  ["mistral small", "mistral:mistral-small-4-0-26-03"],
-  ["mistral 5 nano", "mistral:mistral-5-nano"],
-  ["mistral nano", "mistral:mistral-5-nano"],
-  ["deepseek v4 pro", "deepseek:deepseek-v4-pro"],
-  ["deepseek pro", "deepseek:deepseek-v4-pro"],
-  ["deepseek v4.1 flash", "deepseek:deepseek-flash"],
-  ["deepseek flash", "deepseek:deepseek-flash"],
-  ["glm 5.3", "together:zai-org/GLM-5.3"],
-  ["glm-5.3", "together:zai-org/GLM-5.3"],
-  ["minimax m3.1 flash", "together:MiniMaxAI/MiniMax-M3.1-Flash"],
-  ["minimax m3 1 flash", "together:MiniMaxAI/MiniMax-M3.1-Flash"],
-  ["glm 5.3 flash", "together:zai-org/GLM-5.3-Flash"],
-  ["glm-5.3-flash", "together:zai-org/GLM-5.3-Flash"],
-];
-for (const [alias, id] of COMMON_ALIASES) registerAlias(alias, id);
-
-/** Resolve a model alias to a supported catalogue id, or null. */
-export function normalizeModelAlias(alias: string): string | null {
-  const exact = ALIAS_TO_ID.get(normaliseAliasKey(alias));
-  if (exact) return exact;
-  // Last attempt: provider-prefixed api id forms such as "openai/gpt-6.2-sol".
-  const withoutProvider = alias.includes("/") ? alias.split("/").slice(1).join("/") : alias;
-  return ALIAS_TO_ID.get(normaliseAliasKey(withoutProvider)) ?? null;
-}
 
 // ---------------------------------------------------------------------------
 // Validation and normalization of the LLM output
@@ -302,79 +237,59 @@ export function normalizeIntakeOutput(
 // Google Gemini API caller with strict structured JSON output
 // ---------------------------------------------------------------------------
 
-export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+export { DEFAULT_GEMINI_MODEL, normalizeModelAlias };
 
 /**
- * Call Gemini through the official @google/genai SDK, server-side only.
- * Uses structured JSON output, bounded output tokens, minimal thinking, and
- * an abort signal wired to the intake timeout. The API key never leaves the
- * server. Exported for adapter tests; route code goes through
- * `extractWorkloadFromDescription`.
+ * Call Gemini through the dedicated server-only provider service. Kept as a
+ * compatibility wrapper for existing intake tests and callers.
  */
 export async function callGeminiModel(
   input: IntakeModelCallInput,
   config: AppConfig = getConfig(),
 ): Promise<IntakeModelCallOutput> {
-  if (!config.GEMINI_API_KEY) {
-    throw new IntakeServiceError(
-      "ai_not_configured",
-      "Plain-English intake is not configured on this deployment. Use the manual form instead.",
-    );
-  }
-  const ai = new GoogleGenAI({ apiKey: config.GEMINI_API_KEY });
-
-  const response = await ai.models.generateContent({
-    model: input.model,
-    contents: input.userPrompt,
-    config: {
-      systemInstruction: input.systemPrompt,
-      maxOutputTokens: input.maxOutputTokens,
-      temperature: 0,
-      responseMimeType: "application/json",
-      responseJsonSchema: input.schema as unknown as Record<string, unknown>,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL, includeThoughts: false },
-      httpOptions: {
-        timeout: config.LLM_REQUEST_TIMEOUT_MS,
-        retryOptions: { attempts: 1 },
-      },
-      abortSignal: input.signal,
-    },
-  });
-
-  const candidate = response.candidates?.[0];
-  const finishReason = candidate?.finishReason;
-  if (finishReason && finishReason !== "STOP") {
-    throw new IntakeSchemaError(
-      finishReason === "MAX_TOKENS"
-        ? "The AI response was truncated before completing the required JSON."
-        : "The AI response did not finish normally.",
-      [`finishReason: ${finishReason}`],
-    );
-  }
-  if (response.promptFeedback?.blockReason) {
-    throw new IntakeSchemaError("The AI service blocked the request.", [
-      `blockReason: ${response.promptFeedback.blockReason}`,
-    ]);
-  }
-
-  let text = "";
+  const provider = new GeminiProvider(config);
   try {
-    text = response.text ?? "";
-  } catch {
-    text = "";
+    const output = await provider.generateStructuredIntake({
+      systemPrompt: input.systemPrompt,
+      userPrompt: input.userPrompt,
+      schema: input.schema as unknown as Record<string, unknown>,
+      model: input.model,
+      maxOutputTokens: input.maxOutputTokens,
+      signal: input.signal,
+    });
+    return {
+      text: output.text,
+      inputTokens: output.inputTokens,
+      outputTokens: output.outputTokens,
+    };
+  } catch (error) {
+    if (error instanceof AIProviderError) {
+      if (error.code === "not_configured") {
+        throw new IntakeServiceError(
+          "ai_not_configured",
+          "Plain-English intake is not configured on this deployment. Use the manual form instead.",
+        );
+      }
+      if (error.code === "timeout") {
+        throw new IntakeServiceError("ai_timeout", "The AI intake request timed out.", {
+          cause: error,
+        });
+      }
+      if (error.code === "invalid_output") {
+        const issues = error.message.includes("truncated")
+          ? ["finishReason: MAX_TOKENS"]
+          : error.message.includes("blocked")
+            ? ["blockReason: blocked"]
+            : [];
+        throw new IntakeSchemaError(error.message, issues);
+      }
+    }
+    throw new IntakeServiceError(
+      "ai_unavailable",
+      "The AI intake service is temporarily unavailable.",
+      { cause: error },
+    );
   }
-  if (!text.trim()) {
-    throw new IntakeSchemaError("The AI response contained no structured output.", []);
-  }
-
-  const usage = response.usageMetadata;
-  // Output pricing includes thinking tokens; count candidates + thoughts so
-  // budget reconciliation cannot under-book a response with reasoning.
-  return {
-    text,
-    inputTokens: usage?.promptTokenCount ?? 0,
-    outputTokens: (usage?.candidatesTokenCount ?? 0) + (usage?.thoughtsTokenCount ?? 0),
-  };
 }
 
 function isAbortOrTimeout(error: unknown): boolean {
@@ -400,7 +315,7 @@ export async function extractWorkloadFromDescription(
   const config = deps.config ?? getConfig();
   const caller =
     deps.callModel ?? ((modelInput: IntakeModelCallInput) => callGeminiModel(modelInput, config));
-  const model = config.GEMINI_MODEL ?? DEFAULT_GEMINI_MODEL;
+  const model = config.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
   const idFactory = deps.idFactory ?? newLineId;
 
   const userPrompt = buildIntakeUserPrompt(description);
@@ -457,4 +372,243 @@ export async function extractWorkloadFromDescription(
       model,
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Structured intake with centralized provider routing and automatic failover
+// ---------------------------------------------------------------------------
+
+export type IntakeProviderMeta = {
+  provider: AIProviderId;
+  providerLabel: string;
+  fallbackUsed: boolean;
+  model?: string;
+};
+
+export type ExtractIntakeWithFallbackDeps = {
+  config?: AppConfig;
+  callModel?: IntakeModelCaller;
+  idFactory?: () => string;
+  sleep?: (ms: number) => Promise<void>;
+};
+
+export type ExtractIntakeWithFallbackResult = {
+  result: IntakeResult;
+  usage: LlmUsage;
+  provider: AIProviderId;
+  providerLabel: string;
+  fallbackUsed: boolean;
+  model?: string;
+  attempts: AIAttemptSummary[];
+};
+
+const PROVIDER_LABELS: Record<AIProviderId, string> = {
+  gemini: "Gemini AI",
+  extractive: "Extractive fallback",
+};
+
+function defaultFailoverSleep(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function toProviderError(error: unknown, provider: AIProviderId): AIProviderError {
+  if (error instanceof AIProviderError) return error;
+  if (error instanceof IntakeServiceError) {
+    // Preserve allowlisted transport details (for example rate-limit
+    // Retry-After) when the structured caller wrapped an AIProviderError.
+    if (error.cause instanceof AIProviderError) return error.cause;
+    if (error.code === "ai_not_configured") {
+      return new AIProviderError("not_configured", {
+        provider,
+        retryable: false,
+        message: error.message,
+      });
+    }
+    if (error.code === "ai_timeout") {
+      return new AIProviderError("timeout", {
+        provider,
+        retryable: true,
+        message: toSafeAIErrorMessage("timeout"),
+      });
+    }
+    if (error.code === "ai_invalid_output") {
+      return new AIProviderError("invalid_output", {
+        provider,
+        retryable: false,
+        message: toSafeAIErrorMessage("invalid_output"),
+      });
+    }
+    return new AIProviderError("unavailable", {
+      provider,
+      retryable: true,
+      message: toSafeAIErrorMessage("unavailable"),
+    });
+  }
+  return new AIProviderError("unavailable", {
+    provider,
+    retryable: true,
+    message: toSafeAIErrorMessage("unavailable"),
+  });
+}
+
+/**
+ * Extract workload lines using the configured provider chain. Gemini is tried
+ * first (with bounded exponential-backoff retries); when it is missing or
+ * unavailable, the deterministic extractive fallback parses explicitly stated
+ * facts. If the fallback lacks essential context it fails with a clear
+ * insufficient-context error instead of inventing values.
+ */
+export async function extractWorkloadWithFallback(
+  description: string,
+  deps: ExtractIntakeWithFallbackDeps = {},
+): Promise<ExtractIntakeWithFallbackResult> {
+  const config = deps.config ?? getConfig();
+  const chain = resolveProviderChain(config);
+  const primaryProvider = chain[0];
+  const sleep = deps.sleep ?? defaultFailoverSleep;
+  const attempts: AIAttemptSummary[] = [];
+  let lastError: AIProviderError | null = null;
+
+  if (chain.length === 0) {
+    throw new AIProviderError("not_configured", {
+      message: "Plain-English intake is not configured on this deployment.",
+    });
+  }
+
+  for (const providerId of chain) {
+    if (providerId === "gemini") {
+      if (!config.GEMINI_API_KEY) {
+        attempts.push({
+          provider: "gemini",
+          attempt: 1,
+          status: "skipped",
+          code: "not_configured",
+          durationMs: 0,
+        });
+        lastError = new AIProviderError("not_configured", {
+          provider: "gemini",
+          retryable: false,
+          message: "Plain-English intake is not configured on this deployment.",
+        });
+        continue;
+      }
+      const maxAttempts = config.AI_MAX_RETRIES + 1;
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        const startedAt = Date.now();
+        try {
+          const { result, usage } = await extractWorkloadFromDescription(description, {
+            config,
+            callModel: deps.callModel,
+            idFactory: deps.idFactory,
+          });
+          attempts.push({
+            provider: "gemini",
+            attempt,
+            status: "success",
+            durationMs: Math.max(0, Date.now() - startedAt),
+          });
+          return {
+            result,
+            usage,
+            provider: "gemini",
+            providerLabel: PROVIDER_LABELS.gemini,
+            fallbackUsed: primaryProvider !== "gemini",
+            model: usage.model,
+            attempts,
+          };
+        } catch (error) {
+          const aiError = toProviderError(error, "gemini");
+          lastError = aiError;
+          attempts.push({
+            provider: "gemini",
+            attempt,
+            status: aiError.code === "timeout" ? "timeout" : "failed",
+            code: aiError.code,
+            durationMs: Math.max(0, Date.now() - startedAt),
+          });
+          if (!aiError.retryable || attempt >= maxAttempts) break;
+          await sleep(computeRetryDelayMs(aiError, attempt, config.AI_RETRY_BASE_DELAY_MS));
+        }
+      }
+      continue;
+    }
+
+    if (providerId === "extractive") {
+      const startedAt = Date.now();
+      const extracted = extractIntakeFromDescription(description);
+      if (!extracted.ok) {
+        const error = new AIProviderError("insufficient_context", {
+          provider: "extractive",
+          retryable: false,
+          message: extracted.message,
+        });
+        lastError = error;
+        attempts.push({
+          provider: "extractive",
+          attempt: 1,
+          status: "failed",
+          code: "insufficient_context",
+          durationMs: Math.max(0, Date.now() - startedAt),
+        });
+        continue;
+      }
+      try {
+        const result = normalizeIntakeOutput(extracted.output, deps.idFactory ?? newLineId);
+        attempts.push({
+          provider: "extractive",
+          attempt: 1,
+          status: "success",
+          durationMs: Math.max(0, Date.now() - startedAt),
+        });
+        return {
+          result,
+          usage: { inputTokens: 0, outputTokens: 0, model: "extractive" },
+          provider: "extractive",
+          providerLabel: PROVIDER_LABELS.extractive,
+          fallbackUsed: primaryProvider !== "extractive",
+          model: "extractive",
+          attempts,
+        };
+      } catch (error) {
+        const aiError = new AIProviderError("invalid_output", {
+          provider: "extractive",
+          retryable: false,
+          message:
+            error instanceof IntakeSchemaError
+              ? "The extractive fallback could not produce a valid workload draft."
+              : toSafeAIErrorMessage("invalid_output"),
+        });
+        lastError = aiError;
+        attempts.push({
+          provider: "extractive",
+          attempt: 1,
+          status: "failed",
+          code: aiError.code,
+          durationMs: Math.max(0, Date.now() - startedAt),
+        });
+      }
+    }
+  }
+
+  if (!lastError) {
+    throw new AIProviderError("unavailable", {
+      message: toSafeAIErrorMessage("unavailable"),
+    });
+  }
+  if (lastError.code === "insufficient_context") {
+    throw new AIProviderError("insufficient_context", {
+      message: lastError.message,
+      provider: lastError.provider,
+    });
+  }
+  if (lastError.code === "not_configured") {
+    throw new AIProviderError("not_configured", {
+      message: "Plain-English intake is not configured on this deployment.",
+    });
+  }
+  throw new AIProviderError(lastError.code, {
+    message: toSafeAIErrorMessage(lastError.code),
+    provider: lastError.provider,
+  });
 }
