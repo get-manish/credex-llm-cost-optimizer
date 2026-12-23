@@ -6,7 +6,7 @@ Plain-English intake is the only LLM feature in this application. Cost calculati
 - **Endpoint:** `POST /api/intake`
 - **Provider call:** server-only Google Gemini API via `@google/genai` 3.12.0 (`ai.models.generateContent` for structured intake; `generateContentStream` for the streaming provider interface).
 - **Provider routing:** `AI_PRIMARY_PROVIDER` (default `existing`, alias for Gemini), `AI_SECONDARY_PROVIDER` (`gemini`), `AI_FALLBACK_PROVIDER` (`extractive`), `AI_ENABLE_AUTO_FALLBACK` (default `true`). Retries use `AI_MAX_RETRIES` and `AI_RETRY_BASE_DELAY_MS`; timeouts use `LLM_REQUEST_TIMEOUT_MS`. `existing` and duplicate entries resolve to a de-duplicated ordered chain.
-- **Deterministic fallback:** `server/ai/extractive-provider.ts` does not call an LLM. It parses only explicitly stated model, monthly requests, and input/output tokens from the description, flags inferred fields, and returns `ai_insufficient_context` if essentials are missing. The UI shows provider metadata and labels extracted text as deterministic extraction, not AI generation.
+- **Deterministic local engine:** `server/ai/workload-parser.ts` (wrapped by `server/ai/extractive-provider.ts`) does not call an LLM or the network. It parses context-aware facts from the description (provider/model aliases, task, monthly requests, input/output tokens, prompt/completion tokens, repeated-prefix and batch shares from percentages/fractions, quality phrases), sets per-field status/confidence/evidence (`explicit`/`inferred`/`unknown`/`needs_review`), leaves unknown fields `null`, and always returns a reviewable full or partial draft instead of `ai_insufficient_context`. Directly stated values are explicit; only context-derived values are inferred; local extraction never prices or invents missing numbers. The provider chain always appends `extractive` as the final reliability layer.
 - **Model setting:** `GEMINI_MODEL` (default `gemini-3.5-flash-lite`, an eligible free-tier model). Raw direct calls to some candidate models (`gemini-helium`) returned HTTP 503/timeouts during testing, so `gemini-3.5-flash-lite` was chosen after a live structured-output extraction succeeded.
 
 ## API call settings
@@ -29,7 +29,7 @@ Plain-English intake is the only LLM feature in this application. Cost calculati
 | Empty output                | Rejected as `ai_invalid_output`                                                                                                                                                                                                                                      |
 | Provider/transport error    | Classified into allowlisted codes (`rate_limited`, `timeout`, `unavailable`, `invalid_output`); raw provider error text is never returned to the client or logged with user text. Retries use bounded exponential backoff, then extractive fallback when configured. |
 | Timeout / abort             | Abort signal fired; streaming returns a safe `stream_interrupted`/`timeout` error; intake maps to `ai_timeout`; budget reservation released.                                                                                                                         |
-| Gemini unavailable          | If auto fallback is enabled, extractive provider returns grounded explicit-fact draft or `422 ai_insufficient_context`; response metadata records `provider: "extractive"` and `fallbackUsed: true`.                                                                 |
+| Gemini unavailable          | Routing always falls back to the local deterministic engine and returns a reviewable full or partial draft (unknown fields null); metadata records `provider: "extractive"` and `fallbackUsed: true`.                                                                |
 
 ## Input limits and validation before the call
 
@@ -110,6 +110,8 @@ The schema uses only strict-mode-compatible features: `type`, `properties`, `req
 
 ## Post-call validation and normalization
 
+The strict Gemini output schema remains unchanged: Gemini is an optional AI-assisted enhancement and may infer missing fields, but every estimate must be listed in `inferredFields` and badged for review. The deterministic local engine is the always-available path and leaves unknown fields `null` rather than inventing values. Both paths feed the same review UI (field status badges) and neither calculates prices or savings.
+
 1. **JSON parse:** response text must be a single valid JSON value; failure → `ai_invalid_output`.
 2. **Strict Zod schema:** `llmIntakeOutputSchema.safeParse(raw)` uses strict objects (unknown keys rejected), enums, strict integer/number types, array lengths (1–8 lines, ≤ 6 warnings; inferredFields ≤ 18 entries), and string max lengths (segment ≤ 240, notes ≤ 400, warnings ≤ 300). Failure → `IntakeSchemaError` (`ai_invalid_output`).
 3. **Model allowlist and alias normalization:** `normalizeModelAlias` strips punctuation/spacing and matches aliases only against the supported catalogue (canonical id, apiModelId, display name, common human aliases such as "Sonnet"/"sonnet"). Unknown or hallucinated models are rejected, never mapped to a random model. If a canonical id differs from the model's output, `modelId` is added to `inferredFields`. If `providerId` does not match the canonical model's provider, the line is corrected to the catalogue provider and `providerId` is added to `inferredFields`.
@@ -125,17 +127,17 @@ The schema uses only strict-mode-compatible features: `type`, `properties`, `req
 
 All `/api/intake` errors include `fallback: "manual"` and a safe message; the client preserves the description and leaves the manual builder available.
 
-| Code                 |            HTTP | Trigger                                                                                                      | Budget reservation                  |
-| -------------------- | --------------: | ------------------------------------------------------------------------------------------------------------ | ----------------------------------- |
-| `invalid_request`    | 400 / 413 / 415 | Bad content type, body too large, invalid JSON, missing/too-short/too-long description                       | None made                           |
-| `rate_limited`       |             429 | Per-IP shared rate limit exceeded (`Retry-After` header)                                                     | None made                           |
-| `ai_not_configured`  |             503 | `GEMINI_API_KEY` missing                                                                                     | None made                           |
-| `budget_unavailable` |             503 | Supabase budget service unavailable or reservation RPC failed/malformed; **no LLM call**                     | None made                           |
-| `budget_exhausted`   |             429 | Atomic reservation refused because `spent + reserved + estimate > $5/day cap`; **no LLM call**               | None made                           |
-| `ai_timeout`         |             504 | Model call exceeded timeout; abort signal fired                                                              | Released (actual 0)                 |
-| `ai_invalid_output`  |             502 | Incomplete/empty/non-JSON output, schema mismatch, unsupported model, context overflow, final schema failure | Released (actual 0)                 |
-| `ai_unavailable`     |             503 | Provider/transport error, rate-limit failure/internal failure                                                | Released (actual 0) on model errors |
-| `internal_error`     |             500 | Misconfigured server environment                                                                             | None made                           |
+| Code                      |            HTTP | Trigger / current behaviour                                                                                                                | Paid LLM reservation           |
+| ------------------------- | --------------: | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------ |
+| `invalid_request`         | 400 / 413 / 415 | Bad content type, body too large, invalid JSON, missing/too-short/too-long description; validated before services                          | None made                      |
+| `rate_limited`            |             429 | Per-IP limit exceeded (`Retry-After` header) by shared limiter or bounded local fallback                                                   | None made                      |
+| `ai_timeout`              |             504 | Gemini call exceeded timeout; abort signal fired (route catches provider timeout after routing/fallback attempts)                          | Released (actual 0)            |
+| `ai_invalid_output`       |             502 | Final result still fails strict Zod validation after routing/fallback (Gemini malformed output normally falls back to a valid local draft) | Released (actual 0)            |
+| `ai_insufficient_context` |             422 | Legacy/defensive mapping only; the deterministic local engine now returns an editable partial draft instead of this error                  | None made                      |
+| `ai_unavailable`          |             503 | Unexpected route-level failure after local routing; transient Gemini, missing keys, budget, and abuse-protection outages fall back locally | Released (actual 0) on failure |
+| `internal_error`          |             500 | Misconfigured server environment                                                                                                           | None made                      |
+
+Gemini skip cases are not client errors: when `GEMINI_API_KEY` is missing/invalid, the daily cap is exhausted, or Supabase budget accounting is unavailable/errors, `/api/intake` skips paid Gemini and returns `200` with a deterministic local draft and `provider.provider: "extractive"`. Upstream Gemini errors/rate limits/timeouts are retried within bounds and then also fall back to local extraction. Earlier route-level codes `ai_not_configured`, `budget_unavailable`, and `budget_exhausted` are therefore not normally returned for `/api/intake`; the route reserves/settles only for actual paid Gemini calls.
 
 ## Budget accounting around the call
 
@@ -149,5 +151,5 @@ All `/api/intake` errors include `fallback: "manual"` and a safe message; the cl
 - Description is never logged or persisted.
 - Model output cannot contain extra keys, unknown model ids, out-of-range numbers, or PII-bearing inferred metadata fields beyond the schema.
 - `segment`, `notes`, and `warnings` are instructed to exclude PII; the public report never includes these LLM strings anyway because only workload lines (validated numeric/model fields) feed the engine and the public report is built separately.
-- Prompt changes should be evaluated against `tests/unit/intake-validation.test.ts` (valid output, aliases, mismatched provider, extra keys, hallucinated model, out-of-range fields, context overflow, >8 lines, duplicate ids, non-JSON, timeout, provider failure) and `tests/unit/gemini-adapter.test.ts` (missing key, structured request options, default model, truncated/empty output, safe provider errors).
+- Prompt changes should be evaluated against `tests/unit/intake-validation.test.ts` (valid output, aliases, mismatched provider, extra keys, hallucinated model, out-of-range fields, context overflow, >8 lines, duplicate ids, non-JSON, timeout, provider failure), `tests/unit/gemini-adapter.test.ts` (missing key, structured request options, default model, truncated/empty output, safe provider errors), and `tests/unit/workload-parser.test.ts` for deterministic local extraction semantics.
 - The system prompt is generated from the same catalogue the engine uses; if you add a provider or model, update `domain/pricing/catalogue.ts` and the schema/model alias tests together.

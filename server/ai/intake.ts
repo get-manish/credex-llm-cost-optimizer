@@ -17,7 +17,7 @@ import {
 import { getConfig, type AppConfig } from "@/server/config";
 import { DEFAULT_GEMINI_MODEL, GeminiProvider } from "@/server/ai/gemini-provider";
 import { normalizeModelAlias } from "@/server/ai/model-aliases";
-import { extractIntakeFromDescription } from "@/server/ai/extractive-provider";
+import { extractLocalIntakeDraft } from "@/server/ai/extractive-provider";
 import { computeRetryDelayMs, resolveProviderChain } from "@/server/ai/provider-manager";
 import {
   AIProviderError,
@@ -208,9 +208,28 @@ export function normalizeIntakeOutput(
       ]);
     }
 
+    const fieldStatuses: Record<string, "explicit" | "inferred"> = {};
+    const fieldMeta: Record<
+      string,
+      { value: string | number | null; status: "explicit" | "inferred"; confidence: number }
+    > = {};
+    for (const field of INTAKE_FIELDS) {
+      const isInferred = inferred.includes(field);
+      const status = isInferred ? ("inferred" as const) : ("explicit" as const);
+      fieldStatuses[field] = status;
+      fieldMeta[field] = {
+        value: candidateLine[field] ?? null,
+        status,
+        confidence: isInferred ? 0.8 : 1,
+      };
+    }
+
     lines.push({
       line: validatedLine.data,
+      label: rawLine.segment.slice(0, 240),
       inferredFields: inferred,
+      fieldStatuses,
+      fieldMeta,
       notes: rawLine.notes.slice(0, 400),
     });
   });
@@ -351,6 +370,7 @@ export async function extractWorkloadFromDescription(
     throw new IntakeServiceError(
       "ai_unavailable",
       "The AI intake service is temporarily unavailable.",
+      { cause: error },
     );
   } finally {
     if (timeoutHandle) clearTimeout(timeoutHandle);
@@ -390,6 +410,8 @@ export type ExtractIntakeWithFallbackDeps = {
   callModel?: IntakeModelCaller;
   idFactory?: () => string;
   sleep?: (ms: number) => Promise<void>;
+  /** When false, Gemini is skipped but the deterministic local engine still runs. */
+  geminiAllowed?: boolean;
 };
 
 export type ExtractIntakeWithFallbackResult = {
@@ -464,26 +486,28 @@ export async function extractWorkloadWithFallback(
   deps: ExtractIntakeWithFallbackDeps = {},
 ): Promise<ExtractIntakeWithFallbackResult> {
   const config = deps.config ?? getConfig();
-  const chain = resolveProviderChain(config);
+  const configuredChain = resolveProviderChain(config);
+  // The local extractive engine is always available as the final reliability
+  // layer, regardless of external configuration or provider availability.
+  const chain =
+    configuredChain.length === 0
+      ? (["extractive"] as AIProviderId[])
+      : configuredChain.includes("extractive")
+        ? configuredChain
+        : ([...configuredChain, "extractive"] as AIProviderId[]);
   const primaryProvider = chain[0];
   const sleep = deps.sleep ?? defaultFailoverSleep;
   const attempts: AIAttemptSummary[] = [];
   let lastError: AIProviderError | null = null;
 
-  if (chain.length === 0) {
-    throw new AIProviderError("not_configured", {
-      message: "Plain-English intake is not configured on this deployment.",
-    });
-  }
-
   for (const providerId of chain) {
     if (providerId === "gemini") {
-      if (!config.GEMINI_API_KEY) {
+      if (!config.GEMINI_API_KEY || deps.geminiAllowed === false) {
         attempts.push({
           provider: "gemini",
           attempt: 1,
           status: "skipped",
-          code: "not_configured",
+          code: config.GEMINI_API_KEY ? "unavailable" : "not_configured",
           durationMs: 0,
         });
         lastError = new AIProviderError("not_configured", {
@@ -527,7 +551,7 @@ export async function extractWorkloadWithFallback(
             code: aiError.code,
             durationMs: Math.max(0, Date.now() - startedAt),
           });
-          if (!aiError.retryable || attempt >= maxAttempts) break;
+          if (!aiError.retryable || aiError.code === "timeout" || attempt >= maxAttempts) break;
           await sleep(computeRetryDelayMs(aiError, attempt, config.AI_RETRY_BASE_DELAY_MS));
         }
       }
@@ -536,25 +560,8 @@ export async function extractWorkloadWithFallback(
 
     if (providerId === "extractive") {
       const startedAt = Date.now();
-      const extracted = extractIntakeFromDescription(description);
-      if (!extracted.ok) {
-        const error = new AIProviderError("insufficient_context", {
-          provider: "extractive",
-          retryable: false,
-          message: extracted.message,
-        });
-        lastError = error;
-        attempts.push({
-          provider: "extractive",
-          attempt: 1,
-          status: "failed",
-          code: "insufficient_context",
-          durationMs: Math.max(0, Date.now() - startedAt),
-        });
-        continue;
-      }
       try {
-        const result = normalizeIntakeOutput(extracted.output, deps.idFactory ?? newLineId);
+        const result = extractLocalIntakeDraft(description, deps.idFactory ?? newLineId);
         attempts.push({
           provider: "extractive",
           attempt: 1,
@@ -576,7 +583,7 @@ export async function extractWorkloadWithFallback(
           retryable: false,
           message:
             error instanceof IntakeSchemaError
-              ? "The extractive fallback could not produce a valid workload draft."
+              ? "The local extractive engine could not produce a valid workload draft."
               : toSafeAIErrorMessage("invalid_output"),
         });
         lastError = aiError;

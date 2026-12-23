@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { extractWorkloadWithFallback, normalizeIntakeOutput } from "@/server/ai/intake";
+import { extractWorkloadWithFallback } from "@/server/ai/intake";
+import { AIProviderError } from "@/server/ai/types";
 import {
   buildExtractiveResponse,
   extractEntities,
-  extractIntakeFromDescription,
   rankPassagesForRequest,
   splitSentences,
   tokenize,
@@ -103,17 +103,27 @@ describe("deterministic extractive response", () => {
   });
 });
 
-describe("deterministic extractive intake fallback", () => {
+describe("deterministic local intake routing", () => {
   const explicitDescription =
     "Support RAG on GPT-6.3 Astra with 300k requests a month, 1800 input tokens and 450 output tokens per request. 45% repeated prefix and 25% batch eligible. Must stay frontier.";
 
-  it("parses explicit facts and flags inferred fields for review", () => {
-    const parsed = extractIntakeFromDescription(explicitDescription);
-    expect(parsed.ok).toBe(true);
-    if (!parsed.ok) return;
+  it("parses explicit facts as explicit field statuses and flags derived fields for review", async () => {
+    const outcome = await extractWorkloadWithFallback(explicitDescription, {
+      config: testConfig({
+        GEMINI_API_KEY: undefined,
+        AI_PRIMARY_PROVIDER: "gemini",
+        AI_ENABLE_AUTO_FALLBACK: "false",
+        AI_MAX_RETRIES: 0,
+      }),
+      idFactory: () => "line-local-1",
+      sleep: async () => undefined,
+    });
 
-    const line = parsed.output.lines[0]!;
-    expect(line).toMatchObject({
+    expect(outcome.provider).toBe("extractive");
+    expect(outcome.fallbackUsed).toBe(true);
+    const line = outcome.result.lines[0]!;
+    expect(line.line).toMatchObject({
+      id: "line-local-1",
       providerId: "openai",
       modelId: "openai:gpt-6.3-astra",
       requestsPerMonth: 300_000,
@@ -124,61 +134,70 @@ describe("deterministic extractive intake fallback", () => {
       repeatedPrefixShare: 0.45,
       batchEligibleShare: 0.25,
     });
-    expect(line.inferredFields).toContain("taskType");
+    // Explicit values are not badged as AI-estimated; inferred ones are.
+    expect(line.fieldStatuses?.requestsPerMonth).toBe("explicit");
+    expect(line.fieldStatuses?.repeatedPrefixShare).toBe("explicit");
+    expect(line.fieldStatuses?.providerId).toBe("inferred");
+    expect(line.fieldStatuses?.taskType).toBe("explicit");
+    expect(line.inferredFields).toContain("providerId");
     expect(line.inferredFields).not.toContain("requestsPerMonth");
     expect(line.inferredFields).not.toContain("repeatedPrefixShare");
-    expect(line.notes).toMatch(/Deterministic extractive fallback/i);
-    expect(parsed.output.warnings.join(" ")).toMatch(/deterministic parsing/i);
-    expect(parsed.output.warnings.join(" ")).toMatch(/No cost calculation/i);
-
-    // The fallback output still passes the same strict normalized schema.
-    const normalized = normalizeIntakeOutput(parsed.output, () => "line-extractive-1");
-    expect(normalized.lines[0]?.line.id).toBe("line-extractive-1");
-    expect(normalized.lines[0]?.line.modelId).toBe("openai:gpt-6.3-astra");
+    expect(line.notes).toMatch(/Deterministic local extraction/i);
+    expect(line.notes).toMatch(/Nothing was calculated/i);
+    expect(outcome.result.warnings.join(" ")).toMatch(/no pricing/i);
   });
 
-  it("fails with missing fundamentals instead of guessing numbers or models", () => {
-    const vague = extractIntakeFromDescription("We run a support assistant for our customers.");
-    expect(vague.ok).toBe(false);
-    if (vague.ok) return;
-    expect(vague.missing).toEqual(
-      expect.arrayContaining([
-        "provider/model",
-        "monthly requests",
-        "input tokens per request",
-        "output tokens per request",
-      ]),
+  it("returns an editable partial draft instead of guessing missing numbers or models", async () => {
+    const outcome = await extractWorkloadWithFallback(
+      "We run a support assistant for our customers.",
+      {
+        config: testConfig({
+          GEMINI_API_KEY: "test-key-not-real",
+          AI_PRIMARY_PROVIDER: "gemini",
+          AI_SECONDARY_PROVIDER: "extractive",
+          AI_FALLBACK_PROVIDER: "extractive",
+          AI_ENABLE_AUTO_FALLBACK: "true",
+          AI_MAX_RETRIES: 0,
+        }),
+        idFactory: () => "line-partial-1",
+        sleep: async () => undefined,
+        callModel: async () => {
+          throw new Error("secret upstream details");
+        },
+      },
     );
-    expect(vague.message).toMatch(/does not explicitly include/i);
-    expect(vague.message).toMatch(/No values were invented/i);
+
+    expect(outcome.provider).toBe("extractive");
+    const line = outcome.result.lines[0]!;
+    expect(line.line.providerId).toBeNull();
+    expect(line.line.modelId).toBeNull();
+    expect(line.line.requestsPerMonth).toBeNull();
+    expect(line.line.inputTokensPerRequest).toBeNull();
+    expect(line.line.outputTokensPerRequest).toBeNull();
+    expect(line.line.repeatedPrefixShare).toBeNull();
+    expect(line.line.batchEligibleShare).toBeNull();
+    expect(line.fieldStatuses?.requestsPerMonth).toBe("unknown");
+    expect(outcome.result.warnings.join(" ")).toMatch(/No values were invented/i);
+    expect(outcome.result.warnings.join(" ")).not.toContain("secret");
   });
 
-  it("fails when a model is named but token or volume facts are missing", () => {
-    const partial = extractIntakeFromDescription(
-      "We use Claude Sonnet 5.6 for a customer support workflow.",
-    );
-    expect(partial.ok).toBe(false);
-    if (partial.ok) return;
-    expect(partial.missing).toEqual(
-      expect.arrayContaining([
-        "monthly requests",
-        "input tokens per request",
-        "output tokens per request",
-      ]),
-    );
-    expect(partial.missing).not.toContain("provider/model");
+  it("returns a partial draft with a warning for an empty description", async () => {
+    const outcome = await extractWorkloadWithFallback("   ", {
+      config: testConfig({
+        GEMINI_API_KEY: undefined,
+        AI_PRIMARY_PROVIDER: "gemini",
+        AI_ENABLE_AUTO_FALLBACK: "true",
+        AI_MAX_RETRIES: 0,
+      }),
+      idFactory: () => "line-empty-1",
+      sleep: async () => undefined,
+    });
+    expect(outcome.provider).toBe("extractive");
+    expect(outcome.result.lines[0]?.line.requestsPerMonth).toBeNull();
+    expect(outcome.result.warnings.join(" ")).toMatch(/empty/i);
   });
 
-  it("handles an empty description with an explicit insufficient-context message", () => {
-    const empty = extractIntakeFromDescription("   ");
-    expect(empty.ok).toBe(false);
-    if (!empty.ok) {
-      expect(empty.missing).toEqual(["description"]);
-      expect(empty.message).toMatch(/description is empty/i);
-    }
-  });
-
-  it("routes intake to the extractive fallback when Gemini has no key", async () => {
+  it("routes intake to the local engine when Gemini has no key", async () => {
     const outcome = await extractWorkloadWithFallback(explicitDescription, {
       config: testConfig({
         GEMINI_API_KEY: undefined,
@@ -204,7 +223,7 @@ describe("deterministic extractive intake fallback", () => {
     });
   });
 
-  it("routes intake to extractive fallback after Gemini retries fail and never leaks raw errors", async () => {
+  it("routes intake to local extraction after Gemini retries fail and never leaks raw errors", async () => {
     let calls = 0;
     const sleeps: number[] = [];
     const outcome = await extractWorkloadWithFallback(explicitDescription, {
@@ -238,43 +257,93 @@ describe("deterministic extractive intake fallback", () => {
     expect(outcome.attempts[2]).toMatchObject({ provider: "extractive", status: "success" });
   });
 
-  it("reports insufficient context when both Gemini and extractive parsing lack facts", async () => {
-    await expect(
-      extractWorkloadWithFallback("We run a support assistant for our customers.", {
-        config: testConfig({
-          GEMINI_API_KEY: "test-key-not-real",
-          AI_PRIMARY_PROVIDER: "gemini",
-          AI_SECONDARY_PROVIDER: "extractive",
-          AI_FALLBACK_PROVIDER: "extractive",
-          AI_ENABLE_AUTO_FALLBACK: "true",
-          AI_MAX_RETRIES: 0,
-        }),
-        sleep: async () => undefined,
-        callModel: async () => {
-          throw new Error("secret upstream details");
-        },
+  it("falls back to local extraction when Gemini is rate-limited", async () => {
+    const outcome = await extractWorkloadWithFallback(explicitDescription, {
+      config: testConfig({
+        GEMINI_API_KEY: "test-key-not-real",
+        AI_PRIMARY_PROVIDER: "gemini",
+        AI_SECONDARY_PROVIDER: "extractive",
+        AI_FALLBACK_PROVIDER: "extractive",
+        AI_ENABLE_AUTO_FALLBACK: "true",
+        AI_MAX_RETRIES: 0,
       }),
-    ).rejects.toSatisfy(
-      (error: unknown) =>
-        error instanceof Error &&
-        "code" in error &&
-        (error as { code?: string }).code === "insufficient_context" &&
-        !error.message.includes("secret"),
-    );
+      idFactory: () => "line-ratelimited-1",
+      sleep: async () => undefined,
+      callModel: async () => {
+        throw new AIProviderError("rate_limited", {
+          provider: "gemini",
+          retryAfterSeconds: 2,
+        });
+      },
+    });
+    expect(outcome.provider).toBe("extractive");
+    expect(outcome.attempts[0]).toMatchObject({
+      provider: "gemini",
+      status: "failed",
+      code: "rate_limited",
+    });
+    expect(outcome.result.lines[0]?.line.requestsPerMonth).toBe(300_000);
   });
 
-  it("fails closed as not configured when auto fallback is disabled and Gemini is missing", async () => {
-    await expect(
-      extractWorkloadWithFallback(explicitDescription, {
-        config: testConfig({
-          GEMINI_API_KEY: undefined,
-          AI_PRIMARY_PROVIDER: "gemini",
-          AI_ENABLE_AUTO_FALLBACK: "false",
-          AI_MAX_RETRIES: 0,
-        }),
-        sleep: async () => undefined,
+  it("times out Gemini and falls back to local extraction", async () => {
+    const outcome = await extractWorkloadWithFallback(explicitDescription, {
+      config: testConfig({
+        GEMINI_API_KEY: "test-key-not-real",
+        AI_PRIMARY_PROVIDER: "gemini",
+        AI_SECONDARY_PROVIDER: "extractive",
+        AI_FALLBACK_PROVIDER: "extractive",
+        AI_ENABLE_AUTO_FALLBACK: "true",
+        AI_MAX_RETRIES: 1,
+        LLM_REQUEST_TIMEOUT_MS: 30,
       }),
-    ).rejects.toMatchObject({ code: "not_configured" });
+      idFactory: () => "line-timeout-1",
+      sleep: async () => undefined,
+      callModel: (input) =>
+        new Promise((_, reject) => {
+          input.signal.addEventListener("abort", () => reject(new Error("aborted by timeout")));
+        }),
+    });
+    expect(outcome.provider).toBe("extractive");
+    expect(outcome.attempts[0]).toMatchObject({ provider: "gemini", status: "timeout" });
+    expect(outcome.result.lines[0]?.line.requestsPerMonth).toBe(300_000);
+  });
+
+  it("still uses local extraction when auto fallback is disabled and Gemini is missing", async () => {
+    const outcome = await extractWorkloadWithFallback(explicitDescription, {
+      config: testConfig({
+        GEMINI_API_KEY: undefined,
+        AI_PRIMARY_PROVIDER: "gemini",
+        AI_ENABLE_AUTO_FALLBACK: "false",
+        AI_MAX_RETRIES: 0,
+      }),
+      sleep: async () => undefined,
+    });
+    expect(outcome.provider).toBe("extractive");
+    expect(outcome.fallbackUsed).toBe(true);
+    expect(outcome.result.lines[0]?.line.requestsPerMonth).toBe(300_000);
+  });
+
+  it("skips Gemini when geminiAllowed is false and returns a local draft", async () => {
+    let called = false;
+    const outcome = await extractWorkloadWithFallback(explicitDescription, {
+      config: testConfig({
+        GEMINI_API_KEY: "test-key-not-real",
+        AI_PRIMARY_PROVIDER: "gemini",
+        AI_SECONDARY_PROVIDER: "extractive",
+        AI_FALLBACK_PROVIDER: "extractive",
+        AI_ENABLE_AUTO_FALLBACK: "true",
+        AI_MAX_RETRIES: 0,
+      }),
+      geminiAllowed: false,
+      sleep: async () => undefined,
+      callModel: async () => {
+        called = true;
+        throw new Error("should not be called");
+      },
+    });
+    expect(called).toBe(false);
+    expect(outcome.provider).toBe("extractive");
+    expect(outcome.attempts[0]).toMatchObject({ provider: "gemini", status: "skipped" });
   });
 
   it("supports extractive as the configured primary provider without marking it as fallback", async () => {

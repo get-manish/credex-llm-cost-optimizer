@@ -132,9 +132,9 @@ export function PlainEnglishIntake({
                 Option A · Describe your workload in plain English
               </h2>
               <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">
-                Optional AI assist. It only extracts structured workload fields into an editable
-                draft — it never calculates prices or savings. Every AI-estimated field is badged
-                for your review.
+                Local deterministic extraction always works without an AI key. An optional provider
+                enhancement may improve phrasing, but every draft only contains workload fields for
+                your review — it never calculates prices or savings.
               </p>
             </div>
           </div>
@@ -146,7 +146,7 @@ export function PlainEnglishIntake({
               className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-600"
               data-testid="provider-chain-indicator"
             >
-              Server-routed AI · deterministic fallback
+              Local extraction always on · optional AI
             </span>
           </div>
         </div>
@@ -191,8 +191,8 @@ export function PlainEnglishIntake({
           <div className="mt-1.5 flex flex-wrap items-start justify-between gap-2">
             <p id={helpId} className="text-[11px] leading-5 text-slate-600">
               Include provider/model, task, monthly request volume, input/output tokens per request,
-              and any repeated-prefix or batch share you know. Unknown estimates will be flagged as
-              inferred.
+              and any repeated-prefix or batch share you know. Unknown fields stay empty; inferred
+              values are badged for review.
             </p>
             <p
               id={countId}
@@ -251,7 +251,7 @@ export function PlainEnglishIntake({
                 />
                 <div>
                   <p className="text-sm font-semibold text-amber-950">
-                    AI intake could not create a draft ({error.code})
+                    Intake could not create a draft ({error.code})
                   </p>
                   <p className="mt-1 text-xs leading-5 text-amber-900/90">{error.message}</p>
                   <button
@@ -274,8 +274,8 @@ export function PlainEnglishIntake({
                 >
                   <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
                   {providerInfo.provider === "gemini"
-                    ? `Drafted with ${providerInfo.providerLabel}${providerInfo.model ? ` (${providerInfo.model})` : ""}${providerInfo.fallbackUsed ? " · fallback AI" : " · AI-generated"}`
-                    : `${providerInfo.providerLabel} · deterministic extraction only (no LLM generated this draft)`}
+                    ? `Drafted with ${providerInfo.providerLabel}${providerInfo.model ? ` (${providerInfo.model})` : ""}${providerInfo.fallbackUsed ? " · fallback AI" : " · AI-assisted extraction"}`
+                    : `Local deterministic extraction${providerInfo.fallbackUsed ? " · fallback used" : ""} · no pricing`}
                 </p>
               ) : null}
               <p className="flex items-start gap-2 text-[11px] leading-5 text-slate-600">
@@ -283,13 +283,13 @@ export function PlainEnglishIntake({
                   className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700"
                   aria-hidden="true"
                 />
-                Your description is sent to the configured AI provider (Google Gemini by default)
-                only when you press the button. If that provider is unavailable, a server-side
-                extractive fallback parses only explicitly stated facts from your text without
-                generating conclusions. The provider used is always shown above. Your description is
-                never stored in a report or public link. Intake is limited per network and stops
-                automatically when the daily AI budget is reached; manual entry keeps working
-                regardless.
+                Deterministic local extraction runs on this server for every request and never calls
+                an external service. When a paid provider (Google Gemini) is configured, it is used
+                only as a budget-capped optional enhancement; missing keys, rate limits, timeouts,
+                invalid output, or unavailable budget accounting automatically fall back to local
+                extraction. Both paths only extract fields for review and never price. Your
+                description is never stored in a report or public link. Intake is limited per
+                network; manual entry always works regardless.
               </p>
             </div>
           )}

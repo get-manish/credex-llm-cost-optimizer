@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { workloadLineSchema } from "@/domain/workload/schema";
+import { WORKLOAD_LIMITS, workloadLineSchema } from "@/domain/workload/schema";
+import { PROVIDER_IDS, QUALITY_REQUIREMENTS, TASK_TYPES } from "@/domain/pricing/types";
 
 export const INTAKE_FIELDS = [
   "providerId",
@@ -14,6 +15,17 @@ export const INTAKE_FIELDS = [
 ] as const;
 
 export type IntakeField = (typeof INTAKE_FIELDS)[number];
+
+export const FIELD_STATUSES = ["explicit", "inferred", "unknown", "needs_review"] as const;
+
+export type FieldStatus = (typeof FIELD_STATUSES)[number];
+
+export const FIELD_STATUS_LABELS: Record<FieldStatus, string> = {
+  explicit: "Explicit",
+  inferred: "Inferred",
+  unknown: "Unknown",
+  needs_review: "Needs review",
+};
 
 /**
  * What the LLM must return. Numeric fields are validated by Zod after
@@ -48,12 +60,68 @@ export const llmIntakeOutputSchema = z.strictObject({
 
 export type LlmIntakeOutput = z.infer<typeof llmIntakeOutputSchema>;
 
-/** One LLM-extracted line with normalized model and review metadata. */
+const shareSchema = z
+  .number()
+  .finite()
+  .min(0)
+  .max(1)
+  .refine((value) => Math.abs(value * 10_000 - Math.round(value * 10_000)) < 1e-6, {
+    message: "Use at most four decimal places.",
+  });
+
+/**
+ * Editable draft line. Any field the extractor could not support is left
+ * `null` so the reviewer fills it in; nothing is silently defaulted.
+ */
+export const intakeDraftLineSchema = z.object({
+  id: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[a-zA-Z0-9_-]+$/, "Line id contains unsupported characters."),
+  providerId: z.enum(PROVIDER_IDS).nullable(),
+  modelId: z.string().min(1).max(128).nullable(),
+  requestsPerMonth: z.number().int().min(1).max(WORKLOAD_LIMITS.maxRequestsPerMonth).nullable(),
+  inputTokensPerRequest: z
+    .number()
+    .int()
+    .min(1)
+    .max(WORKLOAD_LIMITS.maxInputTokensPerRequest)
+    .nullable(),
+  outputTokensPerRequest: z
+    .number()
+    .int()
+    .min(1)
+    .max(WORKLOAD_LIMITS.maxOutputTokensPerRequest)
+    .nullable(),
+  taskType: z.enum(TASK_TYPES).nullable(),
+  qualityRequirement: z.enum(QUALITY_REQUIREMENTS).nullable(),
+  repeatedPrefixShare: shareSchema.nullable(),
+  batchEligibleShare: shareSchema.nullable(),
+});
+
+export type IntakeDraftLine = z.infer<typeof intakeDraftLineSchema>;
+
+export const intakeFieldMetaSchema = z.object({
+  value: z.union([z.string(), z.number(), z.null()]),
+  status: z.enum(FIELD_STATUSES),
+  confidence: z.number().min(0).max(1),
+  evidence: z.string().max(200).optional(),
+});
+
+export type IntakeFieldMeta = z.infer<typeof intakeFieldMetaSchema>;
+
+/** One extracted line with normalized draft values and review metadata. */
 export const intakeLineSchema = z.object({
-  line: workloadLineSchema,
+  line: intakeDraftLineSchema,
+  label: z.string().max(240).optional(),
   inferredFields: z.array(z.enum(INTAKE_FIELDS)),
+  fieldStatuses: z.record(z.string(), z.enum(FIELD_STATUSES)).optional(),
+  fieldMeta: z.record(z.string(), intakeFieldMetaSchema).optional(),
   notes: z.string().max(400),
 });
+
+export type IntakeResultLine = z.infer<typeof intakeLineSchema>;
 
 export const intakeResultSchema = z.object({
   lines: z.array(intakeLineSchema).min(1).max(8),
@@ -117,3 +185,13 @@ export const intakeSuccessSchema = z.object({
 
 export type IntakeSuccess = z.infer<typeof intakeSuccessSchema>;
 export type IntakeApiResponse = IntakeSuccess | ApiError;
+
+export function isIntakeField(value: string): value is IntakeField {
+  return (INTAKE_FIELDS as readonly string[]).includes(value);
+}
+
+export function isFieldStatus(value: unknown): value is FieldStatus {
+  return typeof value === "string" && (FIELD_STATUSES as readonly string[]).includes(value);
+}
+
+export { workloadLineSchema };

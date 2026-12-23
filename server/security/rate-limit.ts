@@ -108,10 +108,12 @@ export class SupabaseRateLimiter implements RateLimiter {
 }
 
 let devInMemoryLimiter: InMemoryRateLimiter | null = null;
+let localFallbackLimiter: InMemoryRateLimiter | null = null;
 
 /**
  * Returns the configured shared rate limiter, or null when none is available.
- * Callers must fail closed (503) when null is returned.
+ * Callers should use the always-available local fallback limiter rather than
+ * failing closed and disabling deterministic local extraction.
  */
 export function getRateLimiter(): RateLimiter | null {
   const config = getConfig();
@@ -124,6 +126,19 @@ export function getRateLimiter(): RateLimiter | null {
   return null;
 }
 
+/**
+ * Process-local fixed-window limiter used as a basic abuse-resistance
+ * safeguard when the remote/shared limiter is unavailable or unconfigured.
+ * It never performs network I/O, so local extraction stays available during
+ * an abuse-protection outage. In multi-instance deployments it throttles per
+ * instance; the shared limiter remains preferred when healthy.
+ */
+export function getLocalFallbackRateLimiter(): RateLimiter {
+  if (!localFallbackLimiter) localFallbackLimiter = new InMemoryRateLimiter();
+  return localFallbackLimiter;
+}
+
 export function resetDevRateLimiterForTests(): void {
   devInMemoryLimiter = null;
+  localFallbackLimiter = null;
 }

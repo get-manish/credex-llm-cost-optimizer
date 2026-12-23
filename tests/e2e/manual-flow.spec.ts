@@ -157,24 +157,65 @@ test.describe("manual workload flow (no LLM key required)", () => {
   });
 });
 
-test.describe("plain-English intake fallback", () => {
-  test("shows a safe error and keeps the manual builder usable when AI intake is unavailable", async ({
+test.describe("plain-English intake without external AI", () => {
+  test("creates a reviewable local draft with field statuses and editable badges", async ({
     page,
   }) => {
     await page.goto("/analyze");
     const textarea = page.getByLabel(/Workload description/i);
     await textarea.fill(
-      "We run a support RAG assistant on GPT-6.3 Astra with about 300k requests per month, 1800 input and 450 output tokens each. Around 45% is repeated prefix and 25% could be batched.",
+      "We run a support RAG assistant on GPT-6.3 Astra with about 300k requests per month, 1800 input and 450 output tokens each. Around 45% is repeated prefix and 25% could be batched. Quality needs to be good enough.",
     );
     await page.getByRole("button", { name: /Draft fields from description/i }).click();
-    await expect(page.getByTestId("intake-error")).toBeVisible();
-    await expect(page.getByTestId("intake-error")).toContainText(
-      /AI intake could not create a draft/i,
-    );
-    // The description is preserved for the user.
-    await expect(textarea).toHaveValue(/support RAG assistant/);
 
-    await page.getByRole("button", { name: /Continue with the manual form/i }).click();
+    await expect(page.getByTestId("intake-draft-notice")).toBeVisible();
+    await expect(page.getByTestId("intake-draft-notice")).toContainText(/Draft ready/i);
+    await expect(page.getByTestId("provider-indicator")).toContainText(
+      /Local deterministic extraction/i,
+    );
+    await expect(page.getByTestId("intake-error")).toHaveCount(0);
+
+    const line = page.getByTestId("workload-line-0");
+    await expect(line.getByLabel(/Requests per month/i)).toHaveValue("300000");
+    await expect(line.getByLabel(/Input tokens \/ request/i)).toHaveValue("1800");
+    await expect(line.getByLabel(/Output tokens \/ request/i)).toHaveValue("450");
+    await expect(line.getByLabel(/Repeated-prefix share/i)).toHaveValue("45");
+    await expect(line.getByLabel(/Batch-eligible share/i)).toHaveValue("25");
+    await expect(line.getByLabel(/Quality requirement/i)).toHaveValue("good_enough");
+
+    // The provider was inferred from the model and is badged; explicit values are not.
+    await expect(line.locator('[data-field-status="inferred"]')).toHaveCount(1);
+    await expect(line.locator('[data-field-status="explicit"]').first()).toBeVisible();
+
+    // Editing the inferred provider clears its inferred badge.
+    const providerSelect = line.locator('select[id$="-providerId"]');
+    await providerSelect.selectOption("anthropic");
+    await expect(line.locator('[data-field-status="inferred"]')).toHaveCount(0);
+    await providerSelect.selectOption("openai");
+
+    // Description is preserved and the draft calculates normally.
+    await expect(textarea).toHaveValue(/support RAG assistant/);
+    await page.getByTestId("calculate-button").click();
+    await expect(page.getByRole("heading", { name: "Results", exact: true })).toBeVisible();
+  });
+
+  test("keeps unknown fields empty and the manual form available for partial drafts", async ({
+    page,
+  }) => {
+    await page.goto("/analyze");
+    await page
+      .getByLabel(/Workload description/i)
+      .fill("We run a support assistant for our customers.");
+    await page.getByRole("button", { name: /Draft fields from description/i }).click();
+    await expect(page.getByTestId("intake-draft-notice")).toBeVisible();
+
+    const line = page.getByTestId("workload-line-0");
+    await expect(line.getByLabel(/Requests per month/i)).toHaveValue("");
+    await expect(line.getByLabel(/Input tokens \/ request/i)).toHaveValue("");
+    await expect(line.getByLabel(/Output tokens \/ request/i)).toHaveValue("");
+    await expect(line.locator('[data-field-status="unknown"]').first()).toBeVisible();
+
+    await page.getByRole("button", { name: /Skip AI/i }).click();
     await expect(page.getByTestId("manual-builder")).toBeVisible();
     await page.getByTestId("load-sample").click();
     await page.getByTestId("calculate-button").click();

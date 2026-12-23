@@ -3,13 +3,18 @@ import {
   intakeResultSchema,
   type IntakeErrorCode,
 } from "@/domain/intake/schema";
-import { getConfig } from "@/server/config";
+import { getConfig, type AppConfig } from "@/server/config";
 import { extractWorkloadWithFallback } from "@/server/ai/intake";
 import { resolveProviderChain } from "@/server/ai/provider-manager";
 import { AIProviderError } from "@/server/ai/types";
 import { getRequestId, jsonError, jsonOk, logServerEvent, readJsonBody } from "@/server/http";
 import { rateLimitKey } from "@/server/security/client-ip";
-import { getRateLimiter } from "@/server/security/rate-limit";
+import {
+  getLocalFallbackRateLimiter,
+  getRateLimiter,
+  type RateLimitResult,
+  type RateLimiter,
+} from "@/server/security/rate-limit";
 import {
   computeLlmCostMicros,
   computeReservationMicros,
@@ -20,6 +25,7 @@ import {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
 const MAX_BODY_BYTES = 8_000;
 const MANUAL_FALLBACK = "manual" as const;
@@ -58,6 +64,44 @@ async function settleSafely(
   }
 }
 
+/**
+ * Apply rate limiting without making the local extractive engine depend on a
+ * remote abuse-protection service. Healthy shared limiters are preferred; if
+ * the limiter is missing or errors, a process-local fixed-window limiter takes
+ * over so malformed/abusive traffic is still throttled and normal drafts work.
+ */
+async function consumeIntakeRateLimit(
+  request: Request,
+  config: AppConfig,
+  requestId: string,
+): Promise<RateLimitResult> {
+  const key = rateLimitKey("intake", request.headers, config);
+  const limit = config.RATE_LIMIT_MAX_REQUESTS;
+  const windowSeconds = config.RATE_LIMIT_WINDOW_SECONDS;
+
+  let shared: RateLimiter | null = null;
+  try {
+    shared = getRateLimiter();
+  } catch {
+    logServerEvent("intake.rate_limit_fallback", { requestId, reason: "lookup_error" });
+  }
+
+  if (shared) {
+    try {
+      return await shared.consume(key, limit, windowSeconds);
+    } catch {
+      logServerEvent("intake.rate_limit_fallback", { requestId, reason: "remote_error" });
+    }
+  } else {
+    logServerEvent("intake.rate_limit_fallback", { requestId, reason: "not_configured" });
+  }
+
+  // In-memory fallback never performs network I/O. It provides basic
+  // abuse-resistant throttling per server instance while local extraction
+  // continues to work during an abuse-protection outage.
+  return getLocalFallbackRateLimiter().consume(key, limit, windowSeconds);
+}
+
 export async function POST(request: Request): Promise<Response> {
   const requestId = getRequestId(request);
   const startedAt = Date.now();
@@ -75,7 +119,7 @@ export async function POST(request: Request): Promise<Response> {
     return intakeErrorResponse("invalid_request", message, 400, requestId);
   }
 
-  let config;
+  let config: AppConfig;
   try {
     config = getConfig();
   } catch {
@@ -96,31 +140,9 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  // 2. Per-IP rate limit (shared store; fail closed when unavailable).
-  const limiter = getRateLimiter();
-  if (!limiter) {
-    return intakeErrorResponse(
-      "service_unavailable",
-      "Plain-English intake is not available because abuse protection is not configured. Use the manual form instead.",
-      503,
-      requestId,
-    );
-  }
-  let limitResult;
-  try {
-    limitResult = await limiter.consume(
-      rateLimitKey("intake", request.headers, config),
-      config.RATE_LIMIT_MAX_REQUESTS,
-      config.RATE_LIMIT_WINDOW_SECONDS,
-    );
-  } catch {
-    return intakeErrorResponse(
-      "service_unavailable",
-      "Plain-English intake is temporarily unavailable because abuse protection could not be checked. Use the manual form instead.",
-      503,
-      requestId,
-    );
-  }
+  // 2. Per-IP rate limit with a local fallback (never blocks local extraction
+  // just because the remote abuse-protection service is down).
+  const limitResult = await consumeIntakeRateLimit(request, config, requestId);
   if (!limitResult.allowed) {
     return intakeErrorResponse(
       "rate_limited",
@@ -131,63 +153,43 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  // 3. Resolve the provider chain. Gemini is optional; the deterministic
-  // extractive fallback lets intake work without a paid LLM key while still
-  // failing with an explicit insufficient-context message when facts are absent.
+  // 3. Provider selection: local deterministic engine is always available;
+  // Gemini is an optional enhancement. When Gemini is unavailable, skipped,
+  // rate-limited, timed out, or over budget, the request continues locally.
   const chain = resolveProviderChain(config);
-  const geminiConfigured = chain.includes("gemini") && Boolean(config.GEMINI_API_KEY);
-  const extractiveAvailable = chain.includes("extractive");
-  if (!geminiConfigured && !extractiveAvailable) {
-    return intakeErrorResponse(
-      "ai_not_configured",
-      "Plain-English intake is not configured on this deployment. Use the manual workload form instead.",
-      503,
-      requestId,
-    );
-  }
+  const geminiPlanned = chain[0] === "gemini" && Boolean(config.GEMINI_API_KEY);
 
-  // 4. When Gemini can be called, atomically reserve worst-case LLM spend.
-  // Fail closed when budget accounting is unavailable; the extractive fallback
-  // makes no paid API call, so it needs no budget reservation.
+  // 4. Atomically reserve worst-case LLM spend only before a planned Gemini
+  // call. If budget accounting is unavailable or exhausted, fail closed for
+  // paid AI spend (no Gemini call) while still serving the local draft.
   let budget: DailyBudgetService | null = null;
   let reservationId: string | null = null;
-  if (geminiConfigured) {
+  let geminiAllowed = geminiPlanned;
+  if (geminiPlanned) {
     budget = getDailyBudgetService();
     if (!budget) {
-      return intakeErrorResponse(
-        "budget_unavailable",
-        "The daily LLM budget cannot be verified right now, so no AI request was made. Use the manual form instead.",
-        503,
-        requestId,
-      );
+      geminiAllowed = false;
+      logServerEvent("intake.gemini_skipped", { requestId, reason: "budget_unavailable" });
+    } else {
+      const estimateMicros = computeReservationMicros(config);
+      const capMicros = getDailyBudgetCapMicros(config);
+      try {
+        const reservation = await budget.reserve(estimateMicros, capMicros);
+        if (!reservation.allowed || !reservation.reservationId) {
+          geminiAllowed = false;
+          logServerEvent("intake.budget_exhausted", {
+            requestId,
+            estimateMicros: estimateMicros.toString(),
+            capMicros: capMicros.toString(),
+          });
+        } else {
+          reservationId = reservation.reservationId;
+        }
+      } catch {
+        geminiAllowed = false;
+        logServerEvent("intake.gemini_skipped", { requestId, reason: "budget_error" });
+      }
     }
-    const estimateMicros = computeReservationMicros(config);
-    const capMicros = getDailyBudgetCapMicros(config);
-    let reservation;
-    try {
-      reservation = await budget.reserve(estimateMicros, capMicros);
-    } catch {
-      return intakeErrorResponse(
-        "budget_unavailable",
-        "The daily LLM budget cannot be verified right now, so no AI request was made. Use the manual form instead.",
-        503,
-        requestId,
-      );
-    }
-    if (!reservation.allowed || !reservation.reservationId) {
-      logServerEvent("intake.budget_exhausted", {
-        requestId,
-        estimateMicros: estimateMicros.toString(),
-        capMicros: capMicros.toString(),
-      });
-      return intakeErrorResponse(
-        "budget_exhausted",
-        "The daily LLM budget is exhausted right now. Manual entry and deterministic calculations are still available.",
-        429,
-        requestId,
-      );
-    }
-    reservationId = reservation.reservationId;
   }
 
   const settle = async (actualMicros: bigint): Promise<void> => {
@@ -195,17 +197,23 @@ export async function POST(request: Request): Promise<Response> {
     await settleSafely(budget, reservationId, actualMicros, requestId);
   };
 
-  // 5. Call the routed AI pipeline (Gemini primary, extractive fallback).
+  // 5. Extract workload fields: Gemini primary when allowed, deterministic
+  // local extractive engine always available as the reliability layer.
   try {
     const extraction = await extractWorkloadWithFallback(parsedRequest.data.description, {
       config,
+      geminiAllowed,
     });
     const validated = intakeResultSchema.safeParse(extraction.result);
     if (!validated.success) {
       await settle(0n);
+      logServerEvent("intake.invalid_draft", {
+        requestId,
+        provider: extraction.provider,
+      });
       return intakeErrorResponse(
         "ai_invalid_output",
-        "The AI response could not be validated. Your description is preserved; use the manual form to continue.",
+        "The extracted draft could not be validated. Your description is preserved; use the manual form to continue.",
         502,
         requestId,
       );
@@ -230,7 +238,7 @@ export async function POST(request: Request): Promise<Response> {
     };
     return jsonOk(validated.data, requestId, 200, {}, { provider: providerMeta });
   } catch (error) {
-    // The model/fallback call failed: release any reservation (no billable usage).
+    // Release any unused reservation; no billable usage occurred.
     await settle(0n);
     const code = error instanceof AIProviderError ? error.code : "unavailable";
     logServerEvent("intake.failure", {
@@ -242,7 +250,7 @@ export async function POST(request: Request): Promise<Response> {
     if (code === "timeout") {
       return intakeErrorResponse(
         "ai_timeout",
-        "The AI intake timed out. Your description is preserved; use the manual form to continue.",
+        "The AI request timed out before a draft could be created. Your description is preserved; use the manual form to continue.",
         504,
         requestId,
       );
@@ -250,7 +258,7 @@ export async function POST(request: Request): Promise<Response> {
     if (code === "invalid_output") {
       return intakeErrorResponse(
         "ai_invalid_output",
-        "The AI response could not be validated. Your description is preserved; use the manual form to continue.",
+        "The extracted draft could not be validated. Your description is preserved; use the manual form to continue.",
         502,
         requestId,
       );
@@ -259,20 +267,12 @@ export async function POST(request: Request): Promise<Response> {
       const message =
         error instanceof AIProviderError && error.message
           ? error.message
-          : "There is not enough explicit workload information to draft fields confidently. Use the manual form to continue.";
+          : "There is not enough workload information to draft fields. Use the manual form to continue.";
       return intakeErrorResponse("ai_insufficient_context", message, 422, requestId);
-    }
-    if (code === "not_configured") {
-      return intakeErrorResponse(
-        "ai_not_configured",
-        "Plain-English intake is not configured on this deployment. Use the manual workload form instead.",
-        503,
-        requestId,
-      );
     }
     return intakeErrorResponse(
       "ai_unavailable",
-      "The AI intake service is temporarily unavailable. Your description is preserved; use the manual form to continue.",
+      "The workload draft could not be created right now. Your description is preserved; use the manual form to continue.",
       503,
       requestId,
     );

@@ -1,7 +1,7 @@
 "use client";
 
 import { Copy, ExternalLink, Sparkles, Trash2 } from "lucide-react";
-import type { IntakeField } from "@/domain/intake/schema";
+import { FIELD_STATUS_LABELS, type FieldStatus, type IntakeField } from "@/domain/intake/schema";
 import type { CatalogueModel, ProviderId, TaskType } from "@/domain/pricing/types";
 import {
   getModel,
@@ -16,7 +16,7 @@ import {
   QUALITY_REQUIREMENT_LABELS,
   TASK_TYPE_LABELS,
   WORKLOAD_LIMITS,
-  type WorkloadLine,
+  type EditableWorkloadLine,
 } from "@/domain/workload/schema";
 import { PROVIDER_IDS, QUALITY_REQUIREMENTS, TASK_TYPES } from "@/domain/pricing/types";
 
@@ -33,12 +33,25 @@ export type LineField =
 
 const PROVIDER_GROUPS = getModelsGroupedByProvider();
 
-function InferredBadge({ show }: { show: boolean }) {
-  if (!show) return null;
+const STATUS_STYLES: Record<FieldStatus, string> = {
+  explicit: "border-emerald-300 bg-emerald-50 text-emerald-800",
+  inferred: "border-amber-300 bg-amber-50 text-amber-800",
+  unknown: "border-slate-300 bg-slate-100 text-slate-700",
+  needs_review: "border-rose-300 bg-rose-50 text-rose-800",
+};
+
+function FieldStatusBadge({ status, evidence }: { status?: FieldStatus; evidence?: string }) {
+  if (!status) return null;
   return (
-    <span className="ml-1.5 inline-flex items-center gap-0.5 rounded-full border border-amber-300 bg-amber-50 px-1.5 py-0.5 align-middle text-[10px] font-semibold tracking-wide text-amber-800 uppercase">
-      <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
-      Inferred
+    <span
+      title={evidence}
+      data-field-status={status}
+      className={`ml-1.5 inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 align-middle text-[10px] font-semibold tracking-wide uppercase ${STATUS_STYLES[status]}`}
+    >
+      {status === "inferred" || status === "needs_review" ? (
+        <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
+      ) : null}
+      {FIELD_STATUS_LABELS[status]}
     </span>
   );
 }
@@ -62,33 +75,43 @@ export function WorkloadLineCard({
   index,
   errors,
   warnings,
-  inferredFields,
+  statuses,
+  evidence,
   notes,
   showErrors,
   onChange,
   onRemove,
   onDuplicate,
 }: {
-  line: WorkloadLine;
+  line: EditableWorkloadLine;
   index: number;
   errors: Partial<Record<LineField, string>>;
   warnings: string[];
-  inferredFields: IntakeField[];
+  statuses?: Partial<Record<IntakeField, FieldStatus>>;
+  evidence?: Partial<Record<IntakeField, string>>;
   notes?: string;
   showErrors: boolean;
-  onChange: (patch: Partial<WorkloadLine>, editedField?: LineField) => void;
+  onChange: (patch: Partial<EditableWorkloadLine>, editedField?: LineField) => void;
   onRemove: () => void;
   onDuplicate: () => void;
 }) {
   const fieldId = (field: string) => `line-${line.id}-${field}`;
   const visibleError = (field: LineField) => (showErrors ? errors[field] : undefined);
-  const isInferred = (field: IntakeField) => inferredFields.includes(field);
-  const selectedModel = getModel(line.modelId);
-  const providerModels = getProviderModels(line.providerId as ProviderId);
+  const fieldBadge = (field: IntakeField) => (
+    <FieldStatusBadge status={statuses?.[field]} evidence={evidence?.[field]} />
+  );
+  const selectedModel = line.modelId ? getModel(line.modelId) : undefined;
+  const providerModels = line.providerId ? getProviderModels(line.providerId as ProviderId) : [];
   const taskTier =
-    selectedModel && selectedModel.providerId === line.providerId
+    selectedModel && selectedModel.providerId === line.providerId && line.taskType !== null
       ? getTaskTier(selectedModel.id, line.taskType)
       : null;
+  const reviewCount = Object.values(statuses ?? {}).filter(
+    (status) => status === "inferred" || status === "needs_review",
+  ).length;
+  const unknownCount = Object.values(statuses ?? {}).filter(
+    (status) => status === "unknown",
+  ).length;
 
   const inputClass = (field: LineField) =>
     `mt-1.5 w-full rounded-xl border bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm transition placeholder:text-slate-600 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none ${
@@ -99,14 +122,25 @@ export function WorkloadLineCard({
     field: "requestsPerMonth" | "inputTokensPerRequest" | "outputTokensPerRequest",
     raw: string,
   ) => {
-    const value = raw === "" ? 0 : Number(raw);
-    onChange({ [field]: Number.isFinite(value) ? Math.trunc(value) : 0 }, field);
+    if (raw === "") {
+      onChange({ [field]: null }, field);
+      return;
+    }
+    const value = Number(raw);
+    onChange({ [field]: Number.isFinite(value) ? Math.trunc(value) : null }, field);
   };
 
   const handleShare = (field: "repeatedPrefixShare" | "batchEligibleShare", raw: string) => {
-    const percent = raw === "" ? 0 : Number(raw);
-    onChange({ [field]: Number.isFinite(percent) ? percent / 100 : 0 }, field);
+    if (raw === "") {
+      onChange({ [field]: null }, field);
+      return;
+    }
+    const percent = Number(raw);
+    onChange({ [field]: Number.isFinite(percent) ? percent / 100 : null }, field);
   };
+
+  const shareValue = (value: number | null) =>
+    value === null ? "" : Number((value * 100).toFixed(2));
 
   return (
     <article
@@ -125,17 +159,17 @@ export function WorkloadLineCard({
                 Task tier: {MODEL_TIER_LABELS[taskTier]}
               </span>
             ) : null}
-            {inferredFields.length > 0 ? (
+            {reviewCount > 0 || unknownCount > 0 ? (
               <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
                 <Sparkles className="h-3 w-3" aria-hidden="true" />
-                AI draft · {inferredFields.length} inferred{" "}
-                {inferredFields.length === 1 ? "field" : "fields"}
+                Draft review · {reviewCount} to check
+                {unknownCount > 0 ? ` · ${unknownCount} unknown` : ""}
               </span>
             ) : null}
           </div>
           <p className="mt-1 text-xs text-slate-600">
-            All prices USD per 1M tokens · checked {PRICING_CHECKED_DATE}. Editing an inferred field
-            clears its badge.
+            All prices USD per 1M tokens · checked {PRICING_CHECKED_DATE}. Explicit, inferred,
+            unknown, and needs-review fields are badged; editing a field marks it explicit.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -165,7 +199,7 @@ export function WorkloadLineCard({
           <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs leading-5 text-amber-900">
             <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <p>
-              <span className="font-semibold">AI note to review:</span> {notes}
+              <span className="font-semibold">Draft note to review:</span> {notes}
             </p>
           </div>
         ) : null}
@@ -175,13 +209,15 @@ export function WorkloadLineCard({
           <div>
             <label htmlFor={fieldId("providerId")} className="text-xs font-semibold text-slate-700">
               Provider
-              <InferredBadge show={isInferred("providerId")} />
+              {fieldBadge("providerId")}
             </label>
             <select
               id={fieldId("providerId")}
-              value={line.providerId}
+              value={line.providerId ?? ""}
               onChange={(event) => {
-                const providerId = event.target.value as ProviderId;
+                const value = event.target.value;
+                if (!value) return;
+                const providerId = value as ProviderId;
                 const firstModel = getProviderModels(providerId)[0];
                 onChange(
                   {
@@ -198,6 +234,9 @@ export function WorkloadLineCard({
                 visibleError("providerId") ? fieldId("providerId-error") : undefined
               }
             >
+              {line.providerId === null ? (
+                <option value="">Unknown — choose a provider</option>
+              ) : null}
               {PROVIDER_IDS.map((providerId) => {
                 const group = PROVIDER_GROUPS.find((entry) => entry.providerId === providerId);
                 return (
@@ -213,13 +252,14 @@ export function WorkloadLineCard({
           <div>
             <label htmlFor={fieldId("modelId")} className="text-xs font-semibold text-slate-700">
               Current model
-              <InferredBadge show={isInferred("modelId")} />
+              {fieldBadge("modelId")}
             </label>
             <select
               id={fieldId("modelId")}
-              value={line.modelId}
+              value={line.modelId ?? ""}
               onChange={(event) => {
                 const modelId = event.target.value;
+                if (!modelId) return;
                 const model = getModel(modelId);
                 onChange(
                   {
@@ -233,9 +273,17 @@ export function WorkloadLineCard({
               aria-invalid={Boolean(visibleError("modelId"))}
               aria-describedby={fieldId("modelId-help")}
             >
+              {line.modelId === null ? (
+                <option value="">Unknown — choose a supported model</option>
+              ) : null}
+              {line.modelId !== null && !selectedModel ? (
+                <option value={line.modelId}>
+                  {line.modelId} — not in the verified pricing catalogue
+                </option>
+              ) : null}
               {providerModels.map((model) => (
                 <option key={model.id} value={model.id}>
-                  {modelSummary(model, line.taskType)}
+                  {modelSummary(model, line.taskType ?? "chat")}
                 </option>
               ))}
             </select>
@@ -286,17 +334,21 @@ export function WorkloadLineCard({
           <div>
             <label htmlFor={fieldId("taskType")} className="text-xs font-semibold text-slate-700">
               Task type
-              <InferredBadge show={isInferred("taskType")} />
+              {fieldBadge("taskType")}
             </label>
             <select
               id={fieldId("taskType")}
-              value={line.taskType}
-              onChange={(event) =>
-                onChange({ taskType: event.target.value as TaskType }, "taskType")
-              }
+              value={line.taskType ?? ""}
+              onChange={(event) => {
+                if (!event.target.value) return;
+                onChange({ taskType: event.target.value as TaskType }, "taskType");
+              }}
               className={inputClass("taskType")}
               aria-invalid={Boolean(visibleError("taskType"))}
             >
+              {line.taskType === null ? (
+                <option value="">Unknown — choose a task type</option>
+              ) : null}
               {TASK_TYPES.map((task) => (
                 <option key={task} value={task}>
                   {TASK_TYPE_LABELS[task]}
@@ -312,21 +364,28 @@ export function WorkloadLineCard({
               className="text-xs font-semibold text-slate-700"
             >
               Quality requirement
-              <InferredBadge show={isInferred("qualityRequirement")} />
+              {fieldBadge("qualityRequirement")}
             </label>
             <select
               id={fieldId("qualityRequirement")}
-              value={line.qualityRequirement}
-              onChange={(event) =>
+              value={line.qualityRequirement ?? ""}
+              onChange={(event) => {
+                if (!event.target.value) return;
                 onChange(
-                  { qualityRequirement: event.target.value as WorkloadLine["qualityRequirement"] },
+                  {
+                    qualityRequirement: event.target
+                      .value as EditableWorkloadLine["qualityRequirement"],
+                  },
                   "qualityRequirement",
-                )
-              }
+                );
+              }}
               className={inputClass("qualityRequirement")}
               aria-invalid={Boolean(visibleError("qualityRequirement"))}
               aria-describedby={fieldId("qualityRequirement-help")}
             >
+              {line.qualityRequirement === null ? (
+                <option value="">Unknown — choose a quality requirement</option>
+              ) : null}
               {QUALITY_REQUIREMENTS.map((requirement) => (
                 <option key={requirement} value={requirement}>
                   {QUALITY_REQUIREMENT_LABELS[requirement]}
@@ -337,7 +396,9 @@ export function WorkloadLineCard({
               id={fieldId("qualityRequirement-help")}
               className="mt-1.5 text-[11px] leading-5 text-slate-600"
             >
-              {QUALITY_REQUIREMENT_HELPERS[line.qualityRequirement]}
+              {line.qualityRequirement
+                ? QUALITY_REQUIREMENT_HELPERS[line.qualityRequirement]
+                : "Choose the minimum quality level this workload needs."}
             </p>
             <ErrorText
               id={fieldId("qualityRequirement-error")}
@@ -354,7 +415,7 @@ export function WorkloadLineCard({
               className="text-xs font-semibold text-slate-700"
             >
               Requests per month
-              <InferredBadge show={isInferred("requestsPerMonth")} />
+              {fieldBadge("requestsPerMonth")}
             </label>
             <input
               id={fieldId("requestsPerMonth")}
@@ -363,8 +424,9 @@ export function WorkloadLineCard({
               min={1}
               max={WORKLOAD_LIMITS.maxRequestsPerMonth}
               step={1}
-              value={line.requestsPerMonth}
+              value={line.requestsPerMonth ?? ""}
               onFocus={(event) => event.currentTarget.select()}
+              placeholder="Not stated — enter a value"
               onChange={(event) => handleNumber("requestsPerMonth", event.target.value)}
               className={inputClass("requestsPerMonth")}
               aria-invalid={Boolean(visibleError("requestsPerMonth"))}
@@ -384,7 +446,7 @@ export function WorkloadLineCard({
               className="text-xs font-semibold text-slate-700"
             >
               Input tokens / request
-              <InferredBadge show={isInferred("inputTokensPerRequest")} />
+              {fieldBadge("inputTokensPerRequest")}
             </label>
             <input
               id={fieldId("inputTokensPerRequest")}
@@ -393,8 +455,9 @@ export function WorkloadLineCard({
               min={1}
               max={WORKLOAD_LIMITS.maxInputTokensPerRequest}
               step={1}
-              value={line.inputTokensPerRequest}
+              value={line.inputTokensPerRequest ?? ""}
               onFocus={(event) => event.currentTarget.select()}
+              placeholder="Not stated — enter a value"
               onChange={(event) => handleNumber("inputTokensPerRequest", event.target.value)}
               className={inputClass("inputTokensPerRequest")}
               aria-invalid={Boolean(visibleError("inputTokensPerRequest"))}
@@ -416,7 +479,7 @@ export function WorkloadLineCard({
               className="text-xs font-semibold text-slate-700"
             >
               Output tokens / request
-              <InferredBadge show={isInferred("outputTokensPerRequest")} />
+              {fieldBadge("outputTokensPerRequest")}
             </label>
             <input
               id={fieldId("outputTokensPerRequest")}
@@ -425,8 +488,9 @@ export function WorkloadLineCard({
               min={1}
               max={WORKLOAD_LIMITS.maxOutputTokensPerRequest}
               step={1}
-              value={line.outputTokensPerRequest}
+              value={line.outputTokensPerRequest ?? ""}
               onFocus={(event) => event.currentTarget.select()}
+              placeholder="Not stated — enter a value"
               onChange={(event) => handleNumber("outputTokensPerRequest", event.target.value)}
               className={inputClass("outputTokensPerRequest")}
               aria-invalid={Boolean(visibleError("outputTokensPerRequest"))}
@@ -451,7 +515,7 @@ export function WorkloadLineCard({
               className="text-xs font-semibold text-slate-700"
             >
               Repeated-prefix share
-              <InferredBadge show={isInferred("repeatedPrefixShare")} />
+              {fieldBadge("repeatedPrefixShare")}
             </label>
             <div className="relative">
               <input
@@ -461,8 +525,9 @@ export function WorkloadLineCard({
                 min={0}
                 max={100}
                 step={1}
-                value={Number((line.repeatedPrefixShare * 100).toFixed(2))}
+                value={shareValue(line.repeatedPrefixShare)}
                 onFocus={(event) => event.currentTarget.select()}
+                placeholder="Not stated"
                 onChange={(event) => handleShare("repeatedPrefixShare", event.target.value)}
                 className={`${inputClass("repeatedPrefixShare")} pr-9`}
                 aria-invalid={Boolean(visibleError("repeatedPrefixShare"))}
@@ -493,7 +558,7 @@ export function WorkloadLineCard({
               className="text-xs font-semibold text-slate-700"
             >
               Batch-eligible share
-              <InferredBadge show={isInferred("batchEligibleShare")} />
+              {fieldBadge("batchEligibleShare")}
             </label>
             <div className="relative">
               <input
@@ -503,8 +568,9 @@ export function WorkloadLineCard({
                 min={0}
                 max={100}
                 step={1}
-                value={Number((line.batchEligibleShare * 100).toFixed(2))}
+                value={shareValue(line.batchEligibleShare)}
                 onFocus={(event) => event.currentTarget.select()}
+                placeholder="Not stated"
                 onChange={(event) => handleShare("batchEligibleShare", event.target.value)}
                 className={`${inputClass("batchEligibleShare")} pr-9`}
                 aria-invalid={Boolean(visibleError("batchEligibleShare"))}

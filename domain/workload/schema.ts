@@ -75,6 +75,45 @@ export const workloadLineSchema = z.object({
   batchEligibleShare: shareSchema,
 });
 
+/**
+ * Editable draft line: every workload field can be absent (`null`) until the
+ * reviewer fills it in or chooses an option. Used by the builder and by
+ * partial plain-English / AI drafts so unknown values are never invented.
+ */
+export const editableWorkloadLineSchema = z.object({
+  id: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[a-zA-Z0-9_-]+$/, "Line id contains unsupported characters."),
+  providerId: z.enum(PROVIDER_IDS).nullable(),
+  modelId: z.string().min(1).max(128).nullable(),
+  requestsPerMonth: z
+    .number()
+    .int("Requests per month must be a whole number.")
+    .min(1, "Enter at least 1 request per month.")
+    .max(WORKLOAD_LIMITS.maxRequestsPerMonth, "Maximum is 100,000,000 requests per month.")
+    .nullable(),
+  inputTokensPerRequest: z
+    .number()
+    .int("Input tokens must be a whole number.")
+    .min(WORKLOAD_LIMITS.minTokensPerRequest, "Enter at least 1 input token.")
+    .max(WORKLOAD_LIMITS.maxInputTokensPerRequest, "Maximum is 2,000,000 input tokens.")
+    .nullable(),
+  outputTokensPerRequest: z
+    .number()
+    .int("Output tokens must be a whole number.")
+    .min(WORKLOAD_LIMITS.minTokensPerRequest, "Enter at least 1 output token.")
+    .max(WORKLOAD_LIMITS.maxOutputTokensPerRequest, "Maximum is 2,000,000 output tokens.")
+    .nullable(),
+  taskType: z.enum(TASK_TYPES).nullable(),
+  qualityRequirement: z.enum(QUALITY_REQUIREMENTS).nullable(),
+  repeatedPrefixShare: shareSchema.nullable(),
+  batchEligibleShare: shareSchema.nullable(),
+});
+
+export type EditableWorkloadLine = z.infer<typeof editableWorkloadLineSchema>;
+
 export const workloadSchema = z.object({
   lines: z
     .array(workloadLineSchema)
@@ -90,13 +129,13 @@ export const DRAFT_SCHEMA_VERSION = 1;
 
 export const draftSchema = z.object({
   version: z.literal(DRAFT_SCHEMA_VERSION),
-  lines: z.array(workloadLineSchema).max(WORKLOAD_LIMITS.maxLines),
+  lines: z.array(editableWorkloadLineSchema).max(WORKLOAD_LIMITS.maxLines),
   savedAt: z.string().optional(),
 });
 
 export type WorkloadDraft = z.infer<typeof draftSchema>;
 
-export function parseDraft(raw: string | null): WorkloadLine[] | null {
+export function parseDraft(raw: string | null): EditableWorkloadLine[] | null {
   if (!raw) return null;
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -106,6 +145,10 @@ export function parseDraft(raw: string | null): WorkloadLine[] | null {
   } catch {
     return null;
   }
+}
+
+export function isCompleteWorkloadLine(line: EditableWorkloadLine): line is WorkloadLine {
+  return workloadLineSchema.safeParse(line).success;
 }
 
 /** Create a new line with a collision-resistant, schema-safe id. */

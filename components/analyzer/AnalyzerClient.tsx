@@ -20,7 +20,12 @@ import { ResultsDashboard } from "@/components/results/ResultsDashboard";
 import { ConfirmDialog, type ConfirmDialogState } from "@/components/ui/ConfirmDialog";
 import { WorkloadLineCard, type LineField } from "@/components/workload/WorkloadLineCard";
 import { calculateOptimization, validateLinesAgainstCatalogue } from "@/domain/engine/calculate";
-import type { IntakeField, IntakeResult } from "@/domain/intake/schema";
+import {
+  INTAKE_FIELDS,
+  type FieldStatus,
+  type IntakeField,
+  type IntakeResult,
+} from "@/domain/intake/schema";
 import type { OptimizationResult } from "@/domain/pricing/types";
 import {
   DRAFT_SCHEMA_VERSION,
@@ -29,23 +34,41 @@ import {
   createEmptyLine,
   createSampleLines,
   newLineId,
+  isCompleteWorkloadLine,
   parseDraft,
   workloadSchema,
+  type EditableWorkloadLine,
   type WorkloadLine,
 } from "@/domain/workload/schema";
 
-type InferredEntry = { fields: IntakeField[]; notes: string };
+type ReviewEntry = {
+  statuses: Partial<Record<IntakeField, FieldStatus>>;
+  evidence: Partial<Record<IntakeField, string>>;
+  notes: string;
+};
 type ErrorsByLine = Record<string, Partial<Record<LineField, string>>>;
 
 const INITIAL_LINE = createEmptyLine({ id: "line-initial" });
 
-function isPristine(lines: WorkloadLine[]): boolean {
+const MISSING_FIELD_MESSAGES: Record<IntakeField, string> = {
+  providerId: "Choose a provider before calculating.",
+  modelId: "Choose a supported model before calculating.",
+  requestsPerMonth: "Enter monthly requests before calculating.",
+  inputTokensPerRequest: "Enter input tokens per request before calculating.",
+  outputTokensPerRequest: "Enter output tokens per request before calculating.",
+  taskType: "Choose a task type before calculating.",
+  qualityRequirement: "Choose a quality requirement before calculating.",
+  repeatedPrefixShare: "Enter a repeated-prefix share before calculating.",
+  batchEligibleShare: "Enter a batch-eligible share before calculating.",
+};
+
+function isPristine(lines: EditableWorkloadLine[]): boolean {
   return lines.length === 1 && lines[0]?.id === INITIAL_LINE.id;
 }
 
 export function AnalyzerClient() {
-  const [lines, setLines] = useState<WorkloadLine[]>([INITIAL_LINE]);
-  const [inferredByLine, setInferredByLine] = useState<Record<string, InferredEntry>>({});
+  const [lines, setLines] = useState<EditableWorkloadLine[]>([INITIAL_LINE]);
+  const [reviewByLine, setReviewByLine] = useState<Record<string, ReviewEntry>>({});
   const [draftNotice, setDraftNotice] = useState<{ count: number; warnings: string[] } | null>(
     null,
   );
@@ -87,9 +110,14 @@ export function AnalyzerClient() {
     }
   }, [lines, hydrated]);
 
+  const completeLines = useMemo(() => lines.filter(isCompleteWorkloadLine), [lines]);
+
   const validation = useMemo(() => {
     const parsedWorkload = workloadSchema.safeParse({ lines });
-    const catalogue = validateLinesAgainstCatalogue(lines);
+    const allComplete = completeLines.length === lines.length;
+    const catalogue = allComplete
+      ? validateLinesAgainstCatalogue(completeLines)
+      : { valid: false, errorsByLineId: {}, warningsByLineId: {} };
     const errorsByLine: ErrorsByLine = {};
     const warningsByLine: Record<string, string[]> = { ...catalogue.warningsByLineId };
     const formErrors: string[] = [];
@@ -97,6 +125,13 @@ export function AnalyzerClient() {
     if (lines.length === 0) {
       formErrors.push("Add at least one workload line to calculate savings.");
     } else {
+      for (const line of lines) {
+        const current = errorsByLine[line.id] ?? {};
+        for (const field of INTAKE_FIELDS) {
+          if (line[field] === null) current[field] = MISSING_FIELD_MESSAGES[field];
+        }
+        if (Object.keys(current).length > 0) errorsByLine[line.id] = current;
+      }
       parsedWorkload.error?.issues.forEach((issue) => {
         const [index, field] = issue.path;
         if (typeof index !== "number" || typeof field !== "string") {
@@ -121,7 +156,7 @@ export function AnalyzerClient() {
     const valid =
       lines.length > 0 && parsedWorkload.success && catalogue.valid && formErrors.length === 0;
     return { valid, errorsByLine, warningsByLine, formErrors };
-  }, [lines]);
+  }, [completeLines, lines]);
 
   const errorCount = useMemo(() => {
     let count = validation.formErrors.length;
@@ -132,20 +167,23 @@ export function AnalyzerClient() {
   }, [validation]);
 
   const updateLine = useCallback(
-    (lineId: string, patch: Partial<WorkloadLine>, editedField?: LineField) => {
+    (lineId: string, patch: Partial<EditableWorkloadLine>, editedField?: LineField) => {
       setLines((prev) => prev.map((line) => (line.id === lineId ? { ...line, ...patch } : line)));
       setResultStale(true);
       if (editedField) {
-        setInferredByLine((prev) => {
+        const hasPatch = Object.prototype.hasOwnProperty.call(patch, editedField);
+        const patchedValue = (patch as Record<string, unknown>)[editedField];
+        const nextStatus: FieldStatus = hasPatch && patchedValue === null ? "unknown" : "explicit";
+        setReviewByLine((prev) => {
           const entry = prev[lineId];
           if (!entry) return prev;
-          const remaining = entry.fields.filter((field) => field !== editedField);
-          if (remaining.length === 0) {
-            const next = { ...prev };
-            delete next[lineId];
-            return next;
-          }
-          return { ...prev, [lineId]: { ...entry, fields: remaining } };
+          return {
+            ...prev,
+            [lineId]: {
+              ...entry,
+              statuses: { ...entry.statuses, [editedField]: nextStatus },
+            },
+          };
         });
       }
     },
@@ -154,7 +192,7 @@ export function AnalyzerClient() {
 
   const removeLine = useCallback((lineId: string) => {
     setLines((prev) => prev.filter((line) => line.id !== lineId));
-    setInferredByLine((prev) => {
+    setReviewByLine((prev) => {
       if (!(lineId in prev)) return prev;
       const next = { ...prev };
       delete next[lineId];
@@ -170,7 +208,7 @@ export function AnalyzerClient() {
       if (index < 0) return;
       const source = lines[index]!;
       const copyId = newLineId();
-      const copy: WorkloadLine = { ...source, id: copyId };
+      const copy: EditableWorkloadLine = { ...source, id: copyId };
       setLines((prev) => {
         if (prev.length >= WORKLOAD_LIMITS.maxLines) return prev;
         const at = prev.findIndex((line) => line.id === lineId);
@@ -179,10 +217,17 @@ export function AnalyzerClient() {
         next.splice(at + 1, 0, copy);
         return next;
       });
-      setInferredByLine((entries) => {
+      setReviewByLine((entries) => {
         const entry = entries[lineId];
         if (!entry) return entries;
-        return { ...entries, [copyId]: { fields: [...entry.fields], notes: entry.notes } };
+        return {
+          ...entries,
+          [copyId]: {
+            statuses: { ...entry.statuses },
+            evidence: { ...entry.evidence },
+            notes: entry.notes,
+          },
+        };
       });
       setResultStale(true);
     },
@@ -200,7 +245,7 @@ export function AnalyzerClient() {
 
   const loadSample = useCallback(() => {
     setLines(createSampleLines());
-    setInferredByLine({});
+    setReviewByLine({});
     setDraftNotice(null);
     setShowErrors(false);
     setResultStale(true);
@@ -208,25 +253,35 @@ export function AnalyzerClient() {
 
   const resetWorkload = useCallback(() => {
     setLines([createEmptyLine({ id: newLineId() })]);
-    setInferredByLine({});
+    setReviewByLine({});
     setDraftNotice(null);
     setShowErrors(false);
     setResultStale(true);
   }, []);
 
   const applyIntake = useCallback((intake: IntakeResult) => {
-    const nextLines = intake.lines.map((entry) => ({ ...entry.line }));
-    const inferred: Record<string, InferredEntry> = {};
+    const nextLines: EditableWorkloadLine[] = intake.lines.map((entry) => ({ ...entry.line }));
+    const reviews: Record<string, ReviewEntry> = {};
     for (const entry of intake.lines) {
-      if (entry.inferredFields.length > 0 || entry.notes.trim().length > 0) {
-        inferred[entry.line.id] = {
-          fields: [...entry.inferredFields],
-          notes: entry.notes,
-        };
+      const statuses: Partial<Record<IntakeField, FieldStatus>> = {};
+      const evidence: Partial<Record<IntakeField, string>> = {};
+      for (const field of INTAKE_FIELDS) {
+        const meta = entry.fieldMeta?.[field];
+        const supplied = entry.fieldStatuses?.[field] ?? meta?.status;
+        const status: FieldStatus =
+          supplied ??
+          (entry.inferredFields.includes(field)
+            ? "inferred"
+            : entry.line[field] === null
+              ? "unknown"
+              : "explicit");
+        statuses[field] = status;
+        if (meta?.evidence) evidence[field] = meta.evidence;
       }
+      reviews[entry.line.id] = { statuses, evidence, notes: entry.notes };
     }
     setLines(nextLines);
-    setInferredByLine(inferred);
+    setReviewByLine(reviews);
     setDraftNotice({
       count: intake.lines.length,
       warnings: intake.warnings,
@@ -248,8 +303,8 @@ export function AnalyzerClient() {
       setConfirmState({
         title: "Replace your current workload draft?",
         description:
-          "The AI-extracted draft will replace the workload lines currently in the builder. Nothing is calculated until you press “Calculate savings”.",
-        confirmLabel: "Replace with AI draft",
+          "The extracted draft will replace the workload lines currently in the builder. Nothing is calculated until you press “Calculate savings”.",
+        confirmLabel: "Replace with draft",
         cancelLabel: "Keep current draft",
         onConfirm: () => applyIntake(intake),
       });
@@ -265,21 +320,26 @@ export function AnalyzerClient() {
       }, 30);
       return;
     }
-    const computed = calculateOptimization(lines);
+    if (completeLines.length !== lines.length) return;
+    const computed = calculateOptimization(completeLines);
     setResult(computed);
     setResultStale(false);
     setShowErrors(false);
     window.setTimeout(() => {
       resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     }, 60);
-  }, [lines, validation.valid]);
+  }, [completeLines, lines.length, validation.valid]);
 
   const scrollTo = (ref: React.RefObject<HTMLDivElement | null>) => {
     ref.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
-  const totalInferred = Object.values(inferredByLine).reduce(
-    (sum, entry) => sum + entry.fields.length,
+  const totalReview = Object.values(reviewByLine).reduce(
+    (sum, entry) =>
+      sum +
+      Object.values(entry.statuses).filter(
+        (status) => status === "inferred" || status === "needs_review",
+      ).length,
     0,
   );
 
@@ -349,7 +409,7 @@ export function AnalyzerClient() {
                       className="text-lg font-semibold tracking-tight text-slate-950"
                     >
                       Option B · Workload builder{" "}
-                      {totalInferred > 0 ? `· ${totalInferred} inferred fields to review` : ""}
+                      {totalReview > 0 ? `· ${totalReview} fields to review` : ""}
                     </h2>
                     <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">
                       Works with no AI key. Enter up to {WORKLOAD_LIMITS.maxLines} workload lines.
@@ -393,13 +453,13 @@ export function AnalyzerClient() {
                     />
                     <div>
                       <p className="text-sm font-semibold text-emerald-950">
-                        AI draft ready: {draftNotice.count} workload{" "}
+                        Draft ready: {draftNotice.count} workload{" "}
                         {draftNotice.count === 1 ? "line" : "lines"} added for review.
                       </p>
                       <p className="mt-1 text-xs leading-5 text-emerald-900/90">
-                        Fields marked <strong>Inferred</strong> were estimated by AI and the
-                        model&apos;s note is shown on each line. Check request volumes, token
-                        counts, and shares against your own data before calculating.
+                        Field badges show whether a value was explicitly stated, inferred, unknown,
+                        or needs review. Nothing was priced or invented; fill in any empty fields,
+                        check the values against your own data, then calculate.
                       </p>
                       {draftNotice.warnings.length > 0 ? (
                         <ul className="mt-2 list-disc space-y-1 pl-4 text-xs leading-5 text-amber-900">
@@ -499,8 +559,9 @@ export function AnalyzerClient() {
                       index={index}
                       errors={showErrors ? (validation.errorsByLine[line.id] ?? {}) : {}}
                       warnings={validation.warningsByLine[line.id] ?? []}
-                      inferredFields={inferredByLine[line.id]?.fields ?? []}
-                      notes={inferredByLine[line.id]?.notes}
+                      statuses={reviewByLine[line.id]?.statuses}
+                      evidence={reviewByLine[line.id]?.evidence}
+                      notes={reviewByLine[line.id]?.notes}
                       showErrors={showErrors}
                       onChange={(patch, editedField) => updateLine(line.id, patch, editedField)}
                       onRemove={() => removeLine(line.id)}
@@ -559,7 +620,7 @@ export function AnalyzerClient() {
                   </button>
                 </div>
                 <ResultsDashboard result={result} mode="app" />
-                <ReportActions lines={lines} />
+                <ReportActions lines={completeLines as WorkloadLine[]} />
               </div>
             ) : result && resultStale ? (
               <section className="rounded-2xl border border-amber-300 bg-amber-50 p-6 text-center sm:p-10">
