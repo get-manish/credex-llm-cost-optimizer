@@ -448,7 +448,7 @@ export default function LandingPage() {
             </p>
           </div>
 
-          <div className="mt-10 grid gap-5 lg:grid-cols-2">
+          <div className="mt-10 grid min-w-0 gap-5 lg:grid-cols-2">
             {providerGroups.map((group) => {
               const models = [...group.models].sort(
                 (a, b) =>
@@ -459,10 +459,10 @@ export default function LandingPage() {
               return (
                 <article
                   key={group.providerId}
-                  className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm shadow-slate-200/50 sm:p-6"
+                  className="max-w-full min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm shadow-slate-200/50 sm:p-6"
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
+                  <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-3 gap-y-2">
+                    <div className="min-w-0">
                       <h3 className="text-lg font-semibold tracking-tight text-slate-950">
                         {group.providerName}
                       </h3>
@@ -475,21 +475,36 @@ export default function LandingPage() {
                         href={source}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 rounded text-xs font-semibold text-emerald-700 underline decoration-emerald-300 underline-offset-4 hover:text-emerald-900"
+                        className="inline-flex shrink-0 items-center gap-1 rounded text-xs font-semibold text-emerald-700 underline decoration-emerald-300 underline-offset-4 hover:text-emerald-900"
                       >
                         Official pricing
-                        <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        <ArrowUpRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       </a>
                     ) : null}
                   </div>
-                  <div className="mt-4 overflow-x-auto">
-                    <table className="w-full min-w-[420px] text-left text-sm">
+                  <div
+                    role="region"
+                    aria-label={`${group.providerName} model pricing table`}
+                    tabIndex={0}
+                    className="mt-4 max-w-full min-w-0 [scrollbar-width:thin] [scrollbar-color:#cbd5e1_transparent] overflow-x-auto overscroll-x-contain rounded-sm pb-1"
+                  >
+                    <table className="w-full min-w-[420px] table-fixed text-left text-sm">
+                      <caption className="sr-only">
+                        {group.providerName} models, base tiers, and standard list prices in USD per
+                        million tokens
+                      </caption>
+                      <colgroup>
+                        <col className="w-[43%]" />
+                        <col className="w-[19%]" />
+                        <col className="w-[19%]" />
+                        <col className="w-[19%]" />
+                      </colgroup>
                       <thead>
                         <tr className="border-b border-slate-200 text-xs text-slate-600">
                           <th scope="col" className="py-2 pr-3 font-medium">
                             Model
                           </th>
-                          <th scope="col" className="py-2 pr-3 font-medium">
+                          <th scope="col" className="py-2 pr-3 font-medium whitespace-nowrap">
                             Base tier
                           </th>
                           <th scope="col" className="py-2 pr-3 text-right font-medium">
@@ -503,26 +518,28 @@ export default function LandingPage() {
                       <tbody>
                         {models.map((model) => (
                           <tr key={model.id} className="border-b border-slate-100 last:border-0">
-                            <td className="py-2.5 pr-3">
-                              <span className="font-medium text-slate-800">
-                                {model.displayName}
-                              </span>
-                              {model.availabilityNote ? (
-                                <span className="ml-1.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                                  Preview
+                            <td className="min-w-0 py-2.5 pr-3">
+                              <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+                                <span className="min-w-0 font-medium [overflow-wrap:anywhere] text-slate-800">
+                                  {model.displayName}
                                 </span>
-                              ) : null}
-                              <span className="block font-mono text-[11px] text-slate-600">
+                                {model.availabilityNote ? (
+                                  <span className="shrink-0 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                    Preview
+                                  </span>
+                                ) : null}
+                              </div>
+                              <span className="mt-0.5 block max-w-full font-mono text-[11px] leading-4 [overflow-wrap:anywhere] [word-break:normal] text-slate-600">
                                 {model.apiModelId}
                               </span>
                             </td>
-                            <td className="py-2.5 pr-3 text-xs text-slate-600">
+                            <td className="py-2.5 pr-3 text-xs whitespace-nowrap text-slate-600">
                               {MODEL_TIER_LABELS[model.baseTier]}
                             </td>
-                            <td className="py-2.5 pr-3 text-right font-mono text-xs text-slate-700">
+                            <td className="py-2.5 pr-3 text-right font-mono text-xs whitespace-nowrap text-slate-700">
                               ${model.pricing.inputUsdPerMillion}
                             </td>
-                            <td className="py-2.5 text-right font-mono text-xs text-slate-700">
+                            <td className="py-2.5 text-right font-mono text-xs whitespace-nowrap text-slate-700">
                               ${model.pricing.outputUsdPerMillion}
                             </td>
                           </tr>
@@ -530,6 +547,12 @@ export default function LandingPage() {
                       </tbody>
                     </table>
                   </div>
+                  <p
+                    className="mt-2 text-[11px] leading-4 text-slate-500 sm:hidden"
+                    aria-hidden="true"
+                  >
+                    <span aria-hidden="true">↔</span> Scroll the table sideways to see all prices
+                  </p>
                   <p className="mt-3 text-[11px] leading-5 text-slate-600">
                     Checked {models[0]?.checkedDate ?? PRICING_CHECKED_DATE}. Context limit used for
                     pricing:{" "}

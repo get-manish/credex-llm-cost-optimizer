@@ -14,6 +14,17 @@ export const metadata: Metadata = {
   description:
     "Estimate your LLM API spend and find defensible savings from official list prices — deterministic math, optional plain-English intake, no login required.",
   applicationName: "Meterline LLM Cost Optimizer",
+  manifest: "/manifest.webmanifest",
+  icons: {
+    icon: [
+      { url: "/favicon.ico", sizes: "any" },
+      { url: "/favicon.svg", type: "image/svg+xml" },
+      { url: "/icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icon-512.png", sizes: "512x512", type: "image/png" },
+    ],
+    apple: [{ url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+    shortcut: "/favicon.ico",
+  },
   robots: { index: true, follow: true },
   openGraph: {
     type: "website",

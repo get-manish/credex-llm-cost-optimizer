@@ -4,7 +4,7 @@ A free, no-login web application that helps engineering teams estimate their cur
 
 Built for the Meterline Web Development Intern assignment.
 
-> **Status — Option A local plain-English extraction verified locally and live on Vercel.** On 2026-12-23, ESLint, TypeScript, Vitest (12 files, **118 tests**), the production build, Playwright E2E (13 tests), and axe accessibility checks passed locally. The current working tree is deployed at `https://credex-llm-cost-optimizer-rho.vercel.app` (Vercel project `credex-llm-cost-optimizer`). Live smoke tests on 2026-12-23 confirmed both a Gemini-assisted draft (`provider: "gemini"`, `fallbackUsed: false`) and, on a temporary degraded deployment with intentionally invalid Gemini and Supabase service-role keys, a local deterministic draft (`provider: "extractive"`, `fallbackUsed: true`) for explicit and partial descriptions, with malformed JSON rejected. Earlier Supabase/RLS/RPC, saved-report/OG, Resend account-owner email, and GitHub Actions CI checks (run `51263546028` for commit `90eccf8`) cover the earlier commit; these current changes are not committed/pushed and the Vercel project is not GitHub-connected. Lighthouse has **not** been recorded, and arbitrary-recipient email requires a verified Resend sending domain. See [Deployment](#deployment) and [Remaining user actions](#remaining-user-actions).
+> **Status — Option A local plain-English extraction verified locally and live on Vercel.** On 2026-12-23, ESLint, TypeScript, Vitest (12 files, **118 tests**), the production build, Playwright E2E (15 tests, including responsive catalogue and PWA manifest/icon checks), and axe accessibility checks passed locally. The previous Option A build remains live at `https://credex-llm-cost-optimizer-rho.vercel.app` (Vercel project `credex-llm-cost-optimizer`); the responsive catalogue and PWA assets are verified locally but not yet deployed because the saved Vercel CLI login expired. Live smoke tests on 2026-12-23 confirmed both a Gemini-assisted draft (`provider: "gemini"`, `fallbackUsed: false`) and, on a temporary degraded deployment with intentionally invalid Gemini and Supabase service-role keys, a local deterministic draft (`provider: "extractive"`, `fallbackUsed: true`) for explicit and partial descriptions, with malformed JSON rejected. Earlier Supabase/RLS/RPC, saved-report/OG, Resend account-owner email, and GitHub Actions CI checks (run `51263546028` for commit `90eccf8`) cover the earlier commit; these current changes are not committed/pushed and the Vercel project is not GitHub-connected. Lighthouse has **not** been recorded, and arbitrary-recipient email requires a verified Resend sending domain. See [Deployment](#deployment) and [Remaining user actions](#remaining-user-actions).
 
 ## Contents
 
@@ -247,7 +247,7 @@ See [`TESTS.md`](TESTS.md) for the complete inventory and LLD mapping.
 
 ```bash
 npm test          # 12 files, 118 tests (engine, providers/routing, workload parser, intake validation, privacy, security, API)
-npm run test:e2e  # 2 files, 13 tests (manual flow, plain-English local drafts, landing, privacy, 404, accessibility)
+npm run test:e2e  # 3 files, 15 tests (manual flow, local drafts, catalogue responsiveness, PWA manifest/icons, landing, privacy, 404, accessibility)
 ```
 
 The E2E suite runs against the production build (`next start`) with `NODE_ENV=test`, `ALLOW_IN_MEMORY_RATE_LIMIT=false`, and no secrets. The cost-engine suite has 12 tests including a no-double-counting telescoping proof. Provider tests cover primary success, unavailable primary, Gemini fallback, Gemini unavailable, both unavailable, extractive success, insufficient context, empty message, large-history truncation, rate limits, timeouts, streaming interruption, retries/backoff, and safe error redaction with mocked SDK failures. The workload-parser and intake tests cover number formats (`300k`, `2.5 million`, `10M`), prompt/completion vs input/output tokens, percentages and fractions, share context/ambiguity, task and quality phrases, aliases, nullable partial drafts, field statuses, malformed/empty/oversized input, missing/invalid keys, rate limits, timeouts, unavailable budget/abuse protection, and fallback routing. Security tests cover the hard cap, concurrent reservation arithmetic, fail-closed RPCs, per-IP limiting, and hashed IP keys.
@@ -256,7 +256,7 @@ The E2E suite runs against the production build (`next start`) with `NODE_ENV=te
 
 ```text
 app/                     Next.js App Router pages and API routes
-  page.tsx               Landing page (live sample calculation, levers, catalogue, privacy, FAQ)
+  page.tsx               Landing page (live sample calculation, levers, responsive catalogue, privacy, FAQ)
   analyze/               Workload analyzer (+ loading state)
   report/[reportId]/     Privacy-safe public report + dynamic OG/Twitter images
   privacy/               Privacy notice
@@ -266,6 +266,7 @@ domain/                  Pure domain layer (money, workload, pricing, tiers, eng
 server/                  Server-only config, Supabase clients, AI adapter/prompts, repos, email, security
 supabase/migrations/     Initial schema, RLS, atomic rate-limit and budget RPCs
 tests/                   Unit, integration, and Playwright E2E tests
+public/                  PWA manifest, favicons, and install/Apple touch icons
 docs/screenshots/        Genuine local-build screenshots
 .github/workflows/ci.yml GitHub Actions CI
 ```
@@ -291,10 +292,11 @@ docs/screenshots/        Genuine local-build screenshots
 
 These items require accounts, credentials, or the candidate's own input and were intentionally **not** fabricated:
 
-1. **Verify email domain setup:** verify a custom Resend sending domain if email must reach arbitrary recipients (the sandbox sender delivered only to the account owner). The current local extraction work is deployed via Vercel CLI from this working tree, but it is not committed/pushed; earlier CI run `51263546028` and earlier Supabase/Gemini/Resend/deployment smoke tests cover commit `90eccf8`.
-2. **Run and record Lighthouse** mobile metrics on the deployed URL (targets: Performance ≥ 85, Accessibility ≥ 90, Best Practices ≥ 90).
-3. **Record a demo video** (or provide a link) and replace the placeholder in [Demo video](#demo-video).
-4. **Conduct three real 10–15 minute customer conversations** and complete [`CUSTOMER_CONVERSATIONS.md`](CUSTOMER_CONVERSATIONS.md) with real notes/quotes/permissions.
-5. **Complete candidate-owned reflection** in [`RETRO.md`](RETRO.md) (actual hours, decisions, what you would change) and the personal review section of [`BUILD_LOG.md`](BUILD_LOG.md).
-6. **Confirm assignment commit-day requirements:** actual commits were created on 2026-12-23 from the real implementation timeline; if the assignment requires five distinct working days of commits, satisfy that honestly without rewriting or backdating history.
-7. **Replace the template privacy notice** with counsel-reviewed text and operator contact details before public launch.
+1. **Re-authenticate Vercel and deploy the latest working tree:** the saved Vercel CLI login expired (`login_required`), so the responsive catalogue/PWA changes are not committed/pushed or yet deployed. Run `npx vercel login` (or set `VERCEL_TOKEN`), then deploy from a no-Git copy; the previous Option A build remains live. Earlier CI run `51263546028` and earlier Supabase/Gemini/Resend/deployment smoke tests cover earlier commits.
+2. **Verify email domain setup:** verify a custom Resend sending domain if email must reach arbitrary recipients (the sandbox sender delivered only to the account owner).
+3. **Run and record Lighthouse** mobile metrics on the deployed URL (targets: Performance ≥ 85, Accessibility ≥ 90, Best Practices ≥ 90).
+4. **Record a demo video** (or provide a link) and replace the placeholder in [Demo video](#demo-video).
+5. **Conduct three real 10–15 minute customer conversations** and complete [`CUSTOMER_CONVERSATIONS.md`](CUSTOMER_CONVERSATIONS.md) with real notes/quotes/permissions.
+6. **Complete candidate-owned reflection** in [`RETRO.md`](RETRO.md) (actual hours, decisions, what you would change) and the personal review section of [`BUILD_LOG.md`](BUILD_LOG.md).
+7. **Confirm assignment commit-day requirements:** actual commits were created on 2026-12-23 from the real implementation timeline; if the assignment requires five distinct working days of commits, satisfy that honestly without rewriting or backdating history.
+8. **Replace the template privacy notice** with counsel-reviewed text and operator contact details before public launch.
