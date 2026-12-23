@@ -67,12 +67,32 @@ This log records work actually performed in the implementation session on **2026
 - Verified Resend transactional email to the Resend account owner (`emailStatus: "sent"`). Sending to arbitrary recipients remains unsupported by the sandbox sender until a domain is verified via DNS.
 - Created/linked the Vercel project `credex-llm-cost-optimizer` (team `get-manishs-projects`, Next.js, Node 24.x), added production environment variables, set `NEXT_PUBLIC_APP_URL` to the production origin, and deployed successfully: `https://credex-llm-cost-optimizer-drab.vercel.app`.
 - Smoke-tested production `/`, `/analyze`, `/privacy`, report API/page, OG/Twitter images, Gemini intake, and lead capture/email; production intake returned HTTP 200 with structured output and settled budget usage. Removed the synthetic smoke-test reports, leads, budget rows, and rate-limit windows from Supabase afterwards.
-- Lighthouse was not run at this point.\n\n### 9. Git history, push, and CI (2026-12-23)\n\n- Configured local and global Git identity as `Manish` / `manishkumar9540898@gmail.com`; no commits were backdated or rewritten.\n- Created six grouped commits on `main` dated 2026-12-23: tooling/CI config; deterministic pricing/engine; server security/Gemini intake/reports/API; UI/public report pages; Playwright E2E/axe tests; documentation and screenshots.\n- Pushed `main` to `https://github.com/licks-whore/credex-llm-cost-optimizer` (the Git session available in the browser).\n- GitHub Actions CI run `51263546028` for commit `90eccf8` completed successfully: lint, type-check, 57 tests, production build, and 12 Playwright E2E tests all passed.\n- Recorded the CI result in the documentation with a docs-only follow-up commit on 2026-12-23.\n- Vercel account verification: the existing deployment belongs to the Vercel team linked to GitHub `get-manish` and the account email observed in browser history is `knightfury9540@gmail.com`. On 2026-12-23 the user confirmed that the Vercel setup with `knightfury9540@gmail.com` is intentional, so no account switch or new Vercel account was performed.
+- Lighthouse was not run at this point.
+
+### 9. Git history, push, and CI (2026-12-23)
+
+- Configured local and global Git identity as `Manish` / `manishkumar9540898@gmail.com`; no commits were backdated or rewritten.
+- Created six grouped commits on `main` dated 2026-12-23: tooling/CI config; deterministic pricing/engine; server security/Gemini intake/reports/API; UI/public report pages; Playwright E2E/axe tests; documentation and screenshots.
+- Pushed `main` to `https://github.com/licks-whore/credex-llm-cost-optimizer` (the Git session available in the browser).
+- GitHub Actions CI run `51263546028` for commit `90eccf8` completed successfully: lint, type-check, 57 tests, production build, and 12 Playwright E2E tests all passed.
+- Recorded the CI result in the documentation with a docs-only follow-up commit on 2026-12-23.
+- Vercel account verification: the existing deployment belongs to the Vercel team linked to GitHub `get-manish` and the account email observed in browser history is `knightfury9540@gmail.com`. On 2026-12-23 the user confirmed that the Vercel setup with `knightfury9540@gmail.com` is intentional, so no account switch or new Vercel account was performed.
 
 ### 7. Deliverable documents
 
 - Created `README.md`, `ARCHITECTURE.md`, `BUILD_LOG.md`, `RETRO.md`, `TESTS.md`, `PRICING_SOURCES.md`, `MODEL_TIERS.md`, `PROMPTS.md`, `GTM.md`, `UNIT_ECONOMICS.md`, `CUSTOMER_CONVERSATIONS.md`, `LANDING_COPY.md`, and `METRICS.md` on 2026-12-22.
 - Customer conversations, candidate reflection/hours, demo video, deployment URL, Lighthouse measurements, and live integration verification are explicitly left as placeholders/TODOs. Nothing in those categories was fabricated.
+
+## 2026-12-23 — Phase 1 provider routing and extractive fallback
+
+- Added a unified server-only AI provider layer: `server/ai/types.ts`, `gemini-provider.ts`, `extractive-provider.ts`, `provider-manager.ts`, and `model-aliases.ts`.
+- Implemented `GeminiProvider` via the official `@google/genai` SDK with configurable model, system instructions, conversation history, structured intake, streaming, abort/timeout handling, allowlisted error/rate-limit classification, and usage accounting.
+- Implemented deterministic `ExtractiveProvider` responses using BM25-style passage ranking, entities, sentence extraction, grounded source citations, extraction-only/insufficient-context markers, and explicit-fact intake parsing that flags inferred fields.
+- Implemented `ProviderManager` with env-configured ordered provider priority, deduplication, availability checks, bounded retries/backoff, timeouts, safe streaming errors, and consistent response/attempt metadata. Added `AI_PRIMARY_PROVIDER`, `AI_SECONDARY_PROVIDER`, `AI_FALLBACK_PROVIDER`, `AI_ENABLE_AUTO_FALLBACK`, `AI_MAX_RETRIES`, `AI_RETRY_BASE_DELAY_MS`, and generic message/history limits to config and `.env.example`.
+- Integrated routing into `/api/intake` and `server/ai/intake.ts`: Gemini is primary by default, deterministic extractive parsing is the fallback when Gemini is missing/unavailable, budget reservation is required only when a paid Gemini call is possible, and response metadata shows the provider used. Added subtle provider indicators to `PlainEnglishIntake`.
+- Added mocked SDK/provider tests for primary success, unavailable primary, Gemini fallback, unavailable Gemini, both unavailable, extractive success, insufficient context, empty message, large history truncation, rate limits, timeouts, streaming interruption, retries/backoff, and safe error redaction. Updated stale API integration expectations and added extractive fallback API tests.
+- Local verification on 2026-12-23: `npm run lint` passed; `npm run typecheck` passed; `npm test` passed (11 files, **99 tests**); `npm run build` passed; `npm run test:e2e` passed (12 tests).
+- Local production-server smoke tests on 2026-12-23 verified Gemini primary intake (`provider: "gemini"`, `fallbackUsed: false`) and simulated Gemini-unavailable fallback (`provider: "extractive"`, `fallbackUsed: true`) without exposing secrets. The Phase 1 changes were not yet pushed or redeployed at the time of this log entry; CI and live deployment verification for them remain pending.
 
 ## Candidate review section — TODO (fill in yourself)
 
